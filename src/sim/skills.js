@@ -1,10 +1,11 @@
 // Character basic skills — 2 damage plus a chemist-specific rider. 5s cooldown.
-import { COLS, HALF } from '../data.js';
+import { COLS, HALF, RECIPE_BY_ID, TRUMP_ID } from '../data.js';
 import {
   idx, colOf, rowOf, halfTiles, inField, sideOfCol, emit, damage,
   acidify, gasify, glitchify, raiseWall, addStrike, addBolt, leapStrike,
 } from './world.js';
 import { modDuration } from './traits.js';
+import { EFFECTS } from './effects.js';
 
 export const SKILL_CD = 5;
 
@@ -192,9 +193,39 @@ function baseline(game, p) {
   addBolt(game, p, { kind: 'spark', dmg: 2, speed: 16 });
 }
 
+/** Admin: instantly brew Andro Nuke (80 dmg field) in the active pot and fire it. */
+function sidor(game, p) {
+  const recipe = RECIPE_BY_ID[TRUMP_ID];
+  if (!recipe) {
+    emit(game, 'deny', { pid: p.id });
+    return;
+  }
+  const k = p.activePot;
+  const pot = p.pots[k];
+  const atoms = [];
+  for (const [el, n] of recipe.parts) {
+    for (let i = 0; i < n; i++) atoms.push(el);
+  }
+  pot.atoms = atoms;
+  pot.recipe = recipe;
+  pot.state = 'reacting';
+  pot.t = 0;
+  pot.total = 0;
+  emit(game, 'react-start', { pid: p.id, pot: k, recipe: recipe.id });
+  pot.atoms = [];
+  pot.state = 'idle';
+  pot.recipe = null;
+  pot.t = 0;
+  pot.total = 0;
+  emit(game, 'react-done', { pid: p.id, pot: k, recipe: recipe.id });
+  const fx = EFFECTS[recipe.id];
+  if (fx) fx(game, p, recipe);
+}
+
 const SKILLS = {
   akari, sora, kuro, rin, yui, hana,
   junseo, minjae, hajun, yerin, doyun, sua,
+  sidor,
   baseline,
 };
 

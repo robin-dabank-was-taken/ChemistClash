@@ -2,7 +2,9 @@
 // overlays shown during a match (countdown, pause, result).
 import { ELEMENTS, ELEMENT_ORDER, RECIPES, TRUMP_ID } from '../data.js';
 import { getPack, DEFAULT_PACK_ID } from '../packs/index.js';
-import { CHARACTERS, PHYSICS_CHARACTERS, SELECTABLE_CHARACTERS, getCharacter } from '../characters.js';
+import {
+  CHARACTERS, PHYSICS_CHARACTERS, ADMIN_CHARACTER, listSelectable, isAdminUnlocked, getCharacter,
+} from '../characters.js';
 import { SOLO_BIND_ROWS, codeLabel } from '../controls.js';
 import { drawPortrait } from './chemist.js';
 import { W, H, FIELD_Y, FIELD_BOTTOM, PLAYER_COLORS, playerColor } from './layout.js';
@@ -627,27 +629,35 @@ export function drawSelect(ctx, select, time) {
     : select.mode === 'bot' ? 'Play vs computer' : 'Local two players';
   text(ctx, sub, W / 2, 68, { size: 13, color: DIM, align: 'center', weight: 400 });
 
-  const c = SELECTABLE_CHARACTERS[select.cursor];
+  const roster = listSelectable();
+  const c = roster[select.cursor] || roster[0];
+  if (!c) return;
   drawPortrait(ctx, c, W / 2, 190, 150, time);
   text(ctx, c.name, W / 2, 290, { size: 30, color: c.accent, align: 'center' });
   text(ctx, c.title, W / 2, 318, { size: 14, color: INK, align: 'center', weight: 400 });
   text(ctx, c.blurb, W / 2, 340, { size: 13, color: DIM, align: 'center', weight: 400 });
-  text(ctx, c.pack === 'physics' ? 'PHYSICS' : 'CHEMISTRY', W / 2, 360, {
-    size: 11, color: c.pack === 'physics' ? '#9ad0ff' : '#9be33c', align: 'center', weight: 400,
+  const packLabel = c.admin ? 'ADMIN' : c.pack === 'physics' ? 'PHYSICS' : 'CHEMISTRY';
+  const packColor = c.admin ? '#5ce1ff' : c.pack === 'physics' ? '#9ad0ff' : '#9be33c';
+  text(ctx, packLabel, W / 2, 360, {
+    size: 11, color: packColor, align: 'center', weight: 400,
   });
 
   const cell = 88;
+  const admin = isAdminUnlocked();
   const rows = [
-    { label: 'CHEMISTRY', color: '#9be33c', list: CHARACTERS, y: 390 },
-    { label: 'PHYSICS', color: '#9ad0ff', list: PHYSICS_CHARACTERS, y: 520 },
+    { label: 'CHEMISTRY', color: '#9be33c', list: CHARACTERS, y: admin ? 372 : 390 },
+    { label: 'PHYSICS', color: '#9ad0ff', list: PHYSICS_CHARACTERS, y: admin ? 480 : 520 },
   ];
+  if (admin) {
+    rows.push({ label: 'ADMIN', color: '#5ce1ff', list: [ADMIN_CHARACTER], y: 588 });
+  }
   select.rects = [];
   rows.forEach((row) => {
     text(ctx, row.label, W / 2, row.y - 8, { size: 11, color: row.color, align: 'center', weight: 400 });
     const stripW = row.list.length * cell;
     const sx = (W - stripW) / 2;
     row.list.forEach((ch, k) => {
-      const i = SELECTABLE_CHARACTERS.findIndex((x) => x.id === ch.id);
+      const i = roster.findIndex((x) => x.id === ch.id);
       const on = i === select.cursor;
       const x = sx + k * cell;
       const y = row.y;
@@ -665,13 +675,14 @@ export function drawSelect(ctx, select, time) {
     });
   });
 
+  const footY = admin ? 678 : 650;
   if (select.picks[0]) {
-    text(ctx, `P1: ${getCharacter(select.picks[0]).name}`, 40, 650, { size: 14, color: PLAYER_COLORS[0] });
+    text(ctx, `P1: ${getCharacter(select.picks[0]).name}`, 40, footY, { size: 14, color: PLAYER_COLORS[0] });
   }
   if (select.picks[1]) {
-    text(ctx, `P2: ${getCharacter(select.picks[1]).name}`, W - 40, 650, { size: 14, color: PLAYER_COLORS[1], align: 'right' });
+    text(ctx, `P2: ${getCharacter(select.picks[1]).name}`, W - 40, footY, { size: 14, color: PLAYER_COLORS[1], align: 'right' });
   }
-  text(ctx, 'A / D browse   ·   W / S rows   ·   ENTER lock in   ·   ESC back', W / 2, 690, {
+  text(ctx, 'A / D browse   ·   W / S rows   ·   ENTER lock in   ·   ESC back', W / 2, admin ? 702 : 690, {
     size: 12, color: DIM, align: 'center',
   });
 }

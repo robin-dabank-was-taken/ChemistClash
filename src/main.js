@@ -5,7 +5,11 @@ import { Input, getSoloKeys, KEYS_P1, KEYS_P2 } from './input.js';
 import {
   SOLO_BIND_ROWS, getSoloBinds, rebindSolo, resetSoloBinds, loadSoloBinds,
 } from './controls.js';
-import { SELECTABLE_CHARACTERS, pickBotCharacter, getCharacter } from './characters.js';
+import {
+  SELECTABLE_CHARACTERS, ADMIN_CHARACTER, listSelectable, unlockAdmin, isAdminUnlocked,
+  pickBotCharacter, getCharacter,
+} from './characters.js';
+import { feedKonami } from './konami.js';
 import { Sfx } from './audio.js';
 import { W, H, beginView, endView } from './render/layout.js';
 import { text } from './render/draw.js';
@@ -34,7 +38,7 @@ const sfx = new Sfx();
 const view = new FieldView();
 const net = new NetClient();
 
-preloadPortraits(SELECTABLE_CHARACTERS);
+preloadPortraits([...SELECTABLE_CHARACTERS, ADMIN_CHARACTER]);
 
 export const app = {
   screen: 'menu', // menu | howto | select | online | join | queue | lobby | controls | game
@@ -322,13 +326,16 @@ async function joinOnline(code) {
 function lockSelect() {
   const s = app.select;
   if (!s) return;
-  s.picks[s.picking] = SELECTABLE_CHARACTERS[s.cursor].id;
+  const roster = listSelectable();
+  const pick = roster[s.cursor];
+  if (!pick) return;
+  s.picks[s.picking] = pick.id;
   sfx.play('select');
 
   if (s.mode === 'online') {
     const id = s.picks[s.picking];
     const ch = getCharacter(id);
-    if (s.packFilter && (ch.pack || 'chemistry') !== s.packFilter) {
+    if (s.packFilter && !ch.admin && (ch.pack || 'chemistry') !== s.packFilter) {
       sfx.play('deny');
       return;
     }
@@ -352,16 +359,29 @@ function lockSelect() {
       const packId = getCharacter(s.picks[0]).pack || 'chemistry';
       const id = pickBotCharacter({ next: () => Math.random() }, level, packId);
       s.picks[1] = id;
-      s.cursor = Math.max(0, SELECTABLE_CHARACTERS.findIndex((c) => c.id === id));
+      s.cursor = Math.max(0, roster.findIndex((c) => c.id === id));
       startMatch(s.mode, s.picks);
       return;
     }
-    // Local P2: stay on the same science row as P1.
+    // Local P2: stay on the same science row as P1 (admin stays chemistry).
     const packId = getCharacter(s.picks[0]).pack || 'chemistry';
-    s.cursor = Math.max(0, SELECTABLE_CHARACTERS.findIndex((c) => (c.pack || 'chemistry') === packId));
+    s.cursor = Math.max(0, roster.findIndex((c) => !c.admin && (c.pack || 'chemistry') === packId));
     return;
   }
   startMatch(s.mode, s.picks);
+}
+
+/** Konami complete: unlock Sidor and immediately lock them in on select. */
+function konamiSelectSidor() {
+  unlockAdmin();
+  const s = app.select;
+  if (!s) return false;
+  const roster = listSelectable();
+  const i = roster.findIndex((c) => c.id === ADMIN_CHARACTER.id);
+  if (i < 0) return false;
+  s.cursor = i;
+  lockSelect();
+  return true;
 }
 
 function startMatch(mode, characters) {
@@ -443,6 +463,30 @@ function onKey(code, repeat) {
   if (code === 'KeyM') {
     if (!repeat) sfx.muted = !sfx.muted;
     return true;
+  }
+  // Konami works on menu / select / lobby / online gate — Enter finishes and selects.
+  if (!repeat && (app.screen === 'menu' || app.screen === 'select' || app.screen === 'lobby'
+    || app.screen === 'online' || app.screen === 'join' || app.screen === 'queue')) {
+    if (feedKonami(code)) {
+      unlockAdmin();
+      sfx.play('select');
+      if (app.screen === 'select') {
+        konamiSelectSidor();
+        return true;
+      }
+      // Off select: unlock, jump to character select for current mode, lock Sidor.
+      if (app.screen === 'menu') {
+        beginSelect(app.mode === 'local' ? 'local' : 'bot');
+        konamiSelectSidor();
+        return true;
+      }
+      if (app.screen === 'lobby' || (app.mode === 'online' && app.online)) {
+        openOnlineSelect();
+        konamiSelectSidor();
+        return true;
+      }
+      return true;
+    }
   }
   if (app.book) {
     if (repeat) return true;
@@ -645,32 +689,55 @@ function onKey(code, repeat) {
       } else toMenu();
       return true;
     }
+    const roster = listSelectable();
     const chemCount = SELECTABLE_CHARACTERS.filter((c) => c.pack !== 'physics').length;
-    const physCount = SELECTABLE_CHARACTERS.length - chemCount;
+    const physCount = SELECTABLE_CHARACTERS.filter((c) => c.pack === 'physics').length;
+    const adminOn = isAdminUnlocked() ? 1 : 0;
     const lockPack = s.picking === 1 && s.picks[0]
       ? (getCharacter(s.picks[0]).pack || 'chemistry')
       : null;
     if (code === 'KeyA' || code === 'ArrowLeft') {
       if (s.cursor < chemCount) {
         s.cursor = (s.cursor + chemCount - 1) % chemCount;
-      } else {
+      } else if (s.cursor < chemCount + physCount) {
         const k = s.cursor - chemCount;
         s.cursor = chemCount + ((k + physCount - 1) % physCount);
       }
+      // admin row: single cell — left/right no-op
       sfx.play('menu');
     } else if (code === 'KeyD' || code === 'ArrowRight') {
       if (s.cursor < chemCount) {
         s.cursor = (s.cursor + 1) % chemCount;
-      } else {
+      } else if (s.cursor < chemCount + physCount) {
         const k = s.cursor - chemCount;
         s.cursor = chemCount + ((k + 1) % physCount);
       }
       sfx.play('menu');
     } else if ((code === 'KeyW' || code === 'ArrowUp' || code === 'KeyS' || code === 'ArrowDown') && !lockPack) {
-      if (s.cursor < chemCount) s.cursor = chemCount + Math.min(s.cursor, physCount - 1);
-      else s.cursor = Math.min(s.cursor - chemCount, chemCount - 1);
+      const down = code === 'KeyS' || code === 'ArrowDown';
+      const rows = adminOn
+        ? [
+          { start: 0, n: chemCount },
+          { start: chemCount, n: physCount },
+          { start: chemCount + physCount, n: 1 },
+        ]
+        : [
+          { start: 0, n: chemCount },
+          { start: chemCount, n: physCount },
+        ];
+      let row = 0;
+      for (let r = 0; r < rows.length; r++) {
+        if (s.cursor >= rows[r].start && s.cursor < rows[r].start + rows[r].n) row = r;
+      }
+      const next = (row + (down ? 1 : rows.length - 1)) % rows.length;
+      const col = Math.min(s.cursor - rows[row].start, rows[next].n - 1);
+      s.cursor = rows[next].start + col;
       sfx.play('menu');
-    } else if (CONFIRM.includes(code) || code === 'KeyE') lockSelect();
+    } else if (CONFIRM.includes(code) || code === 'KeyE') {
+      // Enter that completes Konami is already handled above; normal lock here.
+      if (s.cursor >= roster.length) s.cursor = 0;
+      lockSelect();
+    }
     return true;
   }
 

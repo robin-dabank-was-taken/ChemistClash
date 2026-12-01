@@ -5,8 +5,8 @@ import { playerColor, viewFacing } from './layout.js';
 import { alpha, text } from './draw.js';
 import { getPortrait, getWalkSheet, getPoseSheet, POSE } from './sprites.js';
 
-// Native sheet frame height is 96px — draw 1:1 to avoid nearest-neighbor holes.
-const DRAW_H = 96;
+// Native sheet frame height is 192px (2× detail) — draw 1:1 to avoid NN holes.
+const DRAW_H = 192;
 const WALK_FRAMES = 3;
 const POSE_FRAMES = 4;
 // Walk progress 0..1 → sheet frames (plant → step → plant → step)
@@ -28,15 +28,15 @@ export function drawChemist(ctx, p, pos, time, anim = null) {
   ctx.translate(Math.round(pos.x), Math.round(pos.y + bob));
 
   // Flat pixel shadow
-  const sw = state === 'death' ? 22 : 14;
+  const sw = state === 'death' ? 44 : 28;
   ctx.fillStyle = `rgba(0,0,0,${state === 'death' ? 0.25 : 0.38})`;
-  ctx.fillRect(Math.round(-sw / 2), 2, sw, 3);
+  ctx.fillRect(Math.round(-sw / 2), 2, sw, 5);
 
   if (p.haste > 0 && state !== 'death') {
     ctx.fillStyle = alpha('#fff3a8', 0.8);
     for (let k = 0; k < 2; k++) {
-      const off = Math.floor(((time * 3.5 + k / 2) % 1) * 8);
-      ctx.fillRect(Math.round(-facing * (14 + off) - 3), -18 - k * 10, 6, 2);
+      const off = Math.floor(((time * 3.5 + k / 2) % 1) * 16);
+      ctx.fillRect(Math.round(-facing * (28 + off) - 6), -36 - k * 20, 10, 3);
     }
   }
 
@@ -56,20 +56,20 @@ export function drawChemist(ctx, p, pos, time, anim = null) {
       const ph = (time * 1.8 + k * 0.33) % 1;
       ctx.globalAlpha = 1 - ph;
       ctx.fillStyle = accent;
-      ctx.fillRect(Math.round(facing * (10 + k * 3)), Math.round(-78 - ph * 18), 3, 3);
+      ctx.fillRect(Math.round(facing * (20 + k * 6)), Math.round(-156 - ph * 36), 5, 5);
     }
     ctx.globalAlpha = 1;
   }
 
   if (state === 'hurt' && !hurtFlash) {
     ctx.fillStyle = 'rgba(255,70,70,0.22)';
-    ctx.fillRect(-18, -DRAW_H + 10, 36, DRAW_H - 14);
+    ctx.fillRect(-36, -DRAW_H + 20, 72, DRAW_H - 28);
   }
 
   if (state !== 'death') {
     drawStatusOverlay(ctx, p, time);
     ctx.fillStyle = alpha(color, 0.9);
-    ctx.fillRect(-2, 6, 4, 2);
+    ctx.fillRect(-3, 8, 6, 3);
   }
 
   ctx.restore();
@@ -78,28 +78,28 @@ export function drawChemist(ctx, p, pos, time, anim = null) {
 function drawStatusOverlay(ctx, p, time) {
   if (p.frozen > 0) {
     ctx.fillStyle = 'rgba(175,228,255,0.35)';
-    ctx.fillRect(-22, -DRAW_H + 8, 44, DRAW_H - 10);
+    ctx.fillRect(-44, -DRAW_H + 16, 88, DRAW_H - 20);
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     for (let k = 0; k < 3; k++) {
-      const cx = -10 + k * 10;
-      ctx.fillRect(cx, -66, 5, 2);
-      ctx.fillRect(cx + 2, -68, 2, 5);
+      const cx = -20 + k * 20;
+      ctx.fillRect(cx, -132, 8, 3);
+      ctx.fillRect(cx + 3, -136, 3, 8);
     }
   } else if (p.chill > 0) {
     ctx.fillStyle = 'rgba(150,215,255,0.14)';
-    ctx.fillRect(-20, -DRAW_H + 10, 40, DRAW_H - 12);
+    ctx.fillRect(-40, -DRAW_H + 20, 80, DRAW_H - 24);
   }
   if (p.shield > 0) {
     ctx.strokeStyle = Math.floor(time * 6) % 2 ? '#9fe8ff' : '#5db8ff';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-22, -DRAW_H + 8, 44, DRAW_H - 10);
+    ctx.lineWidth = 3;
+    ctx.strokeRect(-44, -DRAW_H + 16, 88, DRAW_H - 20);
   }
   if (p.stun > 0) {
     for (let k = 0; k < 2; k++) {
       const ph = (time * 0.7 + k / 2) % 1;
       ctx.globalAlpha = 1 - ph;
-      text(ctx, 'z', 10 + ph * 10, -DRAW_H + 12 - ph * 16, {
-        size: 10 + ph * 4, color: '#d9c2ff', align: 'center', baseline: 'middle',
+      text(ctx, 'z', 20 + ph * 20, -DRAW_H + 24 - ph * 32, {
+        size: 16 + ph * 6, color: '#d9c2ff', align: 'center', baseline: 'middle',
       });
     }
     ctx.globalAlpha = 1;
@@ -108,7 +108,7 @@ function drawStatusOverlay(ctx, p, time) {
     for (let k = 0; k < 3; k++) {
       const a = time * 4 + (k * Math.PI * 2) / 3;
       ctx.fillStyle = '#f6a5ef';
-      ctx.fillRect(Math.round(Math.cos(a) * 14 - 1), Math.round(-DRAW_H + 10 + Math.sin(a) * 3), 3, 3);
+      ctx.fillRect(Math.round(Math.cos(a) * 28 - 2), Math.round(-DRAW_H + 20 + Math.sin(a) * 6), 5, 5);
     }
   }
 }

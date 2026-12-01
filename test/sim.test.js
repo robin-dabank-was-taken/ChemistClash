@@ -239,6 +239,18 @@ test('andrographolide is the trump card: 55 atoms, 5 seconds, the whole enemy si
   }
 });
 
+test('admin Sidor skill instantly brews Andro Nuke in the active pot', () => {
+  const game = createGame({ characters: ['sidor', 'akari'], seed: 3 });
+  step(game, TUNE.countdown + DT);
+  const foe = game.players[1];
+  Object.assign(foe, { col: 5, row: 1 });
+  assert.ok(act(game, 0, { type: 'skill' }));
+  assert.ok(game.events.some((e) => e.type === 'react-done' && e.recipe === TRUMP_ID));
+  assert.equal(game.players[0].pots[0].state, 'idle');
+  run(game, 1.5);
+  assert.equal(foe.hp, TUNE.maxHp - 80);
+});
+
 test('shields replace weaker shields instead of stacking, and heals top health up', () => {
   const game = playing();
   const p = game.players[0];

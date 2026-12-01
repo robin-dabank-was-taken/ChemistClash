@@ -109,8 +109,50 @@ export const CHARACTERS = [
 /** Chemistry + physics casts offered on character select. */
 export const SELECTABLE_CHARACTERS = [...CHARACTERS, ...PHYSICS_CHARACTERS];
 
+/** Hidden admin unlock (Konami). Always resolvable for net sync; shown only when unlocked. */
+export const ADMIN_CHARACTER = {
+  id: 'sidor',
+  name: 'Sidor',
+  title: 'Admin Override',
+  blurb: 'C: Instant Andro Nuke in active pot',
+  accent: '#5ce1ff',
+  hair: '#d8e0ea',
+  skin: '#f0c8a8',
+  eyes: '#5ce1ff',
+  coat: '#f4f7fb',
+  pack: 'chemistry',
+  admin: true,
+  buff: { families: [] },
+  debuff: { families: [] },
+};
+
+const ADMIN_UNLOCK_KEY = 'chemistClash.adminUnlock.v1';
+
+export function isAdminUnlocked() {
+  try {
+    return globalThis.localStorage?.getItem(ADMIN_UNLOCK_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function unlockAdmin() {
+  try {
+    globalThis.localStorage?.setItem(ADMIN_UNLOCK_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Select screen roster — includes Sidor after Konami unlock. */
+export function listSelectable() {
+  return isAdminUnlocked()
+    ? [...SELECTABLE_CHARACTERS, ADMIN_CHARACTER]
+    : SELECTABLE_CHARACTERS;
+}
+
 export const CHARACTER_BY_ID = Object.fromEntries(
-  [BASELINE, ...SELECTABLE_CHARACTERS].map((c) => [c.id, c]),
+  [BASELINE, ...SELECTABLE_CHARACTERS, ADMIN_CHARACTER].map((c) => [c.id, c]),
 );
 export const DEFAULT_CHARACTER_ID = 'baseline';
 
@@ -128,7 +170,7 @@ export function familyLabel(id) {
 
 // Bot character pick from the active science pack's cast.
 export function pickBotCharacter(rng, levelName = 'normal', packId = 'chemistry') {
-  const pool = SELECTABLE_CHARACTERS.filter((c) => (c.pack || 'chemistry') === packId);
+  const pool = SELECTABLE_CHARACTERS.filter((c) => (c.pack || 'chemistry') === packId && !c.admin);
   const list = pool.length ? pool : CHARACTERS;
   const bias = { easy: 0.5, normal: 1, hard: 1.4 }[levelName] || 1;
   let best = list[0];
