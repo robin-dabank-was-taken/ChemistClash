@@ -1,10 +1,14 @@
 // Draws the board: tiles, surfaces, gas, incoming attacks, the two chemists,
 // and the short-lived effects (particles, rings, floating numbers).
 import { COLS, ROWS, HALF, GASES, RECIPE_BY_ID } from '../data.js';
-import { TUNE, colOf, rowOf } from '../sim/world.js';
+import { TUNE, colOf, rowOf, sideOfCol } from '../sim/world.js';
+import { GRANITE_ROWS, IV_LEASH } from '../sim/ults.js';
 import { tileRect, tileCenter, playerColor, viewDir, TILE_H, FIELD_Y, FIELD_BOTTOM } from './layout.js';
 import { rr, circle, hash, alpha, text, font } from './draw.js';
 import { drawChemist } from './chemist.js';
+import {
+  FxLayer, boltPos, drawBoltSprite, drawStrikeDanger, drawStrikeIncoming, drawUltDanger, drawUltIncoming,
+} from './fx.js';
 
 const SIDE_TILE = [
   { fill: '#1e5a7a', edge: '#0a2030', line: '#3aa8d4' },
@@ -14,7 +18,7 @@ const STRIKE_COLOR = {
   water: '#5db8ff', frost: '#c9eeff', acid: '#9be33c', fire: '#ff8a3c', cyanide: '#c77dff', blast: '#ffd24a',
   knockout: '#d9c2ff', solvent: '#ff9ecf', trump: '#fff0a8', wall: '#c4b49a', base: '#86a8ff',
 };
-const BOLT_COLOR = { acid: '#a9f04a', rocket: '#ffb23c', spark: '#e9f6ff', base: '#86a8ff', poison: '#d49bff' };
+const BOLT_COLOR = { acid: '#a9f04a', rocket: '#ffb23c', spark: '#e9f6ff', base: '#86a8ff', poison: '#d49bff', swarm: '#c77dff' };
 const DAMAGE_COLOR = { burn: '#ff9d4a', acid: '#b6f25a', gas: '#d6e86a', frost: '#bfe9ff', water: '#7cc6ff', poison: '#d49bff', blast: '#ffd24a', base: '#86a8ff' };
 const STATUS_TEXT = {
   haste: 'HASTE', frozen: 'FROZEN!', chill: 'CHILLED', shield: 'SHIELD', stun: 'KNOCKED OUT!',
@@ -41,6 +45,7 @@ export class FieldView {
     ];
     this.hpLag = [TUNE.maxHp, TUNE.maxHp];
     this.potPulse = [[0, 0], [0, 0]];
+    this.fxl = new FxLayer(this);
   }
 
   // ---------------------------------------------------------------- effects
@@ -112,7 +117,25 @@ export class FieldView {
       }
       case 'bolt': sfx.play('bolt'); break;
       case 'bolt-hit':
-        this.tileBurst(ev.i, BOLT_COLOR[ev.kind] || '#e9f6ff', 12, 220);
+        if (!this.fxl.boltHit(ev)) this.tileBurst(ev.i, BOLT_COLOR[ev.kind] || '#e9f6ff', 12, 220);
+        break;
+      case 'leap':
+        this.fxl.leap(game, ev);
+        break;
+      case 'ult-hit': {
+        this.fxl.ultHit(game, ev);
+        const sound = {
+          'sora-wave': 'hit', 'sidor-scythe': 'boom', 'akari-tide': 'fizzle', 'akari-pour': 'splash', 'akari-dissolve': 'boom', 'rin-arrow': 'burn',
+          'rin-finisher': 'boom', 'yui-beam': 'bolt', 'yui-stamp': 'shield', 'kuro-tag': 'hit',
+        }[ev.fx];
+        if (sound) sfx.play(sound);
+        break;
+      }
+      case 'ult':
+        this.fxl.ult(game, ev);
+        break;
+      case 'domain':
+        this.fxl.domain(game, ev);
         break;
       case 'bolt-bounce':
         sfx.play('toggle');
@@ -152,8 +175,10 @@ export class FieldView {
         this.tileBurst(ev.i, '#e6eef8', 7, 50, { up: 70, gravity: -80, size: 7, life: 0.8 });
         break;
       case 'wall': {
-        const c = this.tileBurst(ev.i, '#c4b49a', 10, 90, { up: 40, size: 5, life: 0.55 });
-        this.ring(c.x, c.y, '#e8dcc8', 36, 0.3);
+        if (!this.fxl.wall(game, ev)) {
+          const c = this.tileBurst(ev.i, '#c4b49a', 10, 90, { up: 40, size: 5, life: 0.55 });
+          this.ring(c.x, c.y, '#e8dcc8', 36, 0.3);
+        }
         sfx.play('shield');
         break;
       }
@@ -209,6 +234,31 @@ export class FieldView {
         sfx.play('ko');
         break;
       }
+      case 'iv-yank': {
+        const f = this.feet(ev.foe);
+        this.float(f.x, f.y - 108, 'YANK!', '#ff7d96', 15);
+        this.ring(f.x, f.y - 40, '#ff4f6d', 56, 0.3);
+        this.burst(f.x, f.y - 40, '#ff4f6d', 10, 140, { size: 4, life: 0.4 });
+        this.shake = Math.max(this.shake, 4);
+        sfx.play('hit');
+        break;
+      }
+      case 'iv-snap': {
+        const f = this.feet(ev.foe);
+        this.float(f.x, f.y - 108, 'LINE SNAPPED!', '#ff4f6d', 17);
+        this.ring(f.x, f.y - 40, '#ffffff', 90, 0.4);
+        this.burst(f.x, f.y - 40, '#ff4f6d', 26, 300, { size: 6, life: 0.7 });
+        this.shake = Math.max(this.shake, 10);
+        sfx.play('boom');
+        break;
+      }
+      case 'iv-end': {
+        if (ev.bill <= 0) break;
+        const f = this.feet(ev.foe);
+        this.float(f.x, f.y - 124, `IV BILL ×1.5`, '#ff7d96', 15);
+        this.burst(f.x, f.y - 40, '#ff4f6d', 18, 220, { up: 60, size: 5, life: 0.6 });
+        break;
+      }
       case 'go': sfx.play('go'); break;
       default:
     }
@@ -217,7 +267,8 @@ export class FieldView {
   onStrike(game, ev, sfx) {
     const gasColor = gasInfo(game, ev.gas)?.color;
     const color = (ev.kind === 'gas' ? gasColor : STRIKE_COLOR[ev.kind]) || '#e9f6ff';
-    for (const i of ev.tiles) {
+    const themed = this.fxl.strike(game, ev);
+    for (const i of themed ? [] : ev.tiles) {
       if (ev.kind === 'gas') this.tileBurst(i, color, 4, 60, { gravity: -20, size: 9, life: 0.7 });
       else if (ev.kind === 'water') this.tileBurst(i, color, 7, 150, { up: 120 });
       else if (ev.kind === 'frost') this.tileBurst(i, color, 8, 120, { gravity: 60 });
@@ -309,6 +360,7 @@ export class FieldView {
     this.parts = this.parts.filter((q) => q.life > 0);
     this.rings = this.rings.filter((q) => q.life > 0);
     this.texts = this.texts.filter((q) => q.life > 0);
+    this.fxl.update(dt, game);
   }
 
   target(p) {
@@ -335,13 +387,16 @@ export class FieldView {
         ctx.fillRect(cx - 1, y, 3, 5);
       }
     }
+    this.fxl.drawUnder(ctx, time);
     for (const pid of humans) drawAim(ctx, game.players[pid], time);
-    for (const s of game.strikes) drawTelegraph(ctx, s, time, game);
+    for (const s of game.strikes) drawStrikeDanger(ctx, s, time, game);
+    drawUltDanger(ctx, game, time, humans);
+    for (const p of game.players) if (p.graniteBeam) drawGraniteBeam(ctx, p.graniteBeam, time);
 
     // Back rows first so chemists and flames overlap the tiles behind them.
     for (let r = 0; r < ROWS; r++) {
       for (const p of game.players) {
-        if (p.row === r && this.pos) drawChemist(ctx, p, this.pos[p.id], time, this.anim?.[p.id]);
+        if (p.row === r && this.pos && !p.offBoard) drawChemist(ctx, p, this.pos[p.id], time, this.anim?.[p.id]);
       }
       for (let c = 0; c < COLS; c++) {
         const tile = game.tiles[r * COLS + c];
@@ -352,7 +407,15 @@ export class FieldView {
       }
     }
     for (const p of game.players) if (this.pos) drawBrewing(ctx, p, this.pos[p.id]);
-    for (const b of game.bolts) drawBolt(ctx, b);
+    for (const b of game.bolts) {
+      if (b.shape === 'wave') drawAcidWave(ctx, b, boltPos(b).x);
+      else drawBoltSprite(ctx, b, time);
+    }
+    drawDomainMarks(ctx, game, time);
+    drawSwarmBits(ctx, game, time);
+    if (this.pos) for (const p of game.players) if (p.iv) drawIvLine(ctx, game, p, this.pos, time);
+    drawStrikeIncoming(ctx, game, this, time);
+    drawUltIncoming(ctx, game, time, humans);
 
     for (const q of this.rings) {
       const k = 1 - q.life / q.max;
@@ -380,6 +443,8 @@ export class FieldView {
       ctx.fillRect(Math.round(q.x - s / 2) + 1, Math.round(q.y - s / 2) + 1, Math.max(1, s - 4), 1);
     }
     ctx.globalAlpha = 1;
+    this.fxl.drawOver(ctx, time);
+    this.fxl.drawFlash(ctx);
     for (const q of this.texts) {
       ctx.globalAlpha = Math.min(1, q.life / (q.max * 0.4));
       ctx.font = font(q.size);
@@ -397,11 +462,264 @@ export class FieldView {
   }
 }
 
+function domainPalette(game, c, r) {
+  const d = game.domain;
+  if (!d) return null;
+  const i = r * COLS + c;
+  if (d.kind === 'akari' && !d.pour && Math.abs(c - d.aimC) + Math.abs(r - d.aimR) <= 1) {
+    return { fill: '#0d2414', edge: '#04140c', line: '#ffd24a' };
+  }
+  if (d.kind === 'akari') return { fill: '#1c4a28', edge: '#062010', line: '#9be33c' };
+  if (d.highlight?.includes(i) || (d.kind === 'sora' && c === d.aimC && r === d.aimR)) {
+    return { fill: '#141820', edge: '#05070c', line: '#f4f7fb' };
+  }
+  const wash = DOMAIN_WASH[d.kind];
+  if (wash) return wash[c < HALF ? 0 : 1];
+  return null;
+}
+
+const DOMAIN_WASH = {
+  sora: [
+    { fill: '#143044', edge: '#07141c', line: '#8fd4ff' },
+    { fill: '#3a2844', edge: '#160e1c', line: '#c5dcff' },
+  ],
+  rin: [
+    { fill: '#4a2216', edge: '#1a0c08', line: '#ffb070' },
+    { fill: '#5c1c22', edge: '#220c10', line: '#ff8a3c' },
+  ],
+  kuro: [
+    { fill: '#241636', edge: '#0c0814', line: '#c77dff' },
+    { fill: '#321428', edge: '#140810', line: '#e0b0ff' },
+  ],
+};
+
+function drawDomainMarks(ctx, game, time) {
+  drawDomainAir(ctx, game, time);
+}
+
+const DOMAIN_MOTE = { sora: '#d6ecff', akari: '#d6ff6a', rin: '#ffb070', kuro: '#d49bff' };
+
+function drawDomainAir(ctx, game, time) {
+  const d = game.domain;
+  const color = DOMAIN_MOTE[d?.kind];
+  if (!color) return;
+  const a = tileRect(0, 0);
+  const b = tileRect(COLS - 1, ROWS - 1);
+  const x0 = a.x;
+  const y0 = a.y;
+  const w = b.x + b.w - a.x;
+  const h = b.y + b.h - a.y;
+  ctx.save();
+  for (let i = 0; i < 26; i++) {
+    const drift = (hash(i, 1) * w + time * (16 + (i % 5) * 9)) % w;
+    const fall = (hash(i, 2) * h - time * (22 + (i % 4) * 11) + h) % h;
+    const s = 2 + (i % 3);
+    ctx.globalAlpha = 0.28 + 0.5 * Math.abs(Math.sin(time * 2 + i));
+    ctx.fillStyle = i % 4 === 0 ? '#ffffff' : color;
+    ctx.fillRect(x0 + drift, y0 + fall, s, i % 5 === 0 ? s * 3 : s);
+  }
+  ctx.restore();
+}
+
+const GRANITE_BEAM_T = 5;
+const GRANITE_CELL = 6;
+
+function graniteFleck(v) {
+  if (v < 0.08) return '#1f2127';
+  if (v < 0.36) return '#4a4e58';
+  if (v < 0.66) return '#6f7380';
+  if (v < 0.86) return '#9a9ea9';
+  if (v < 0.95) return '#d6d8de';
+  return '#c99a92';
+}
+
+// A horizontal blast of speckled granite, three rows thick, fired from Yerin to the far
+// edge: flecks and veins stream toward the foe, with a bright core, dark edges, and chips
+// shed off the top and bottom.
+function drawGraniteBeam(ctx, beam, time) {
+  const life = Math.max(0, Math.min(1, (GRANITE_BEAM_T - beam.t) / 0.25, beam.t / 0.4));
+  if (life <= 0) return;
+  const sdir = viewDir(beam.dir);
+  const top = tileRect(beam.col, beam.r0);
+  const bottom = tileRect(beam.col, beam.r0 + GRANITE_ROWS - 1);
+  const far = tileRect(beam.dir > 0 ? COLS - 1 : 0, beam.r0);
+  const muzzle = top.x + top.w / 2;
+  const edge = sdir > 0 ? far.x + far.w + 18 : far.x - 18;
+  const x0 = Math.min(muzzle, edge);
+  const x1 = Math.max(muzzle, edge);
+  const y0 = top.y + 8;
+  const y1 = bottom.y + bottom.h - 8;
+  const grow = Math.min(1, (GRANITE_BEAM_T - beam.t) / 0.25);
+  const reach = (x1 - x0) * grow;
+  const bx0 = sdir > 0 ? x0 : x1 - reach;
+  const shift = Math.floor((time * 260) / GRANITE_CELL) * sdir;
+
+  ctx.save();
+  ctx.globalAlpha = life;
+  ctx.fillStyle = 'rgba(214, 228, 255, 0.16)';
+  ctx.fillRect(bx0, y0 - 12, reach, y1 - y0 + 24);
+
+  const cols = Math.floor(reach / GRANITE_CELL);
+  ctx.globalAlpha = life * 0.78;
+  for (let y = y0, row = 0; y < y1; y += GRANITE_CELL, row++) {
+    for (let k = 0; k < cols; k++) {
+      ctx.fillStyle = graniteFleck(hash(k - shift, beam.r0 * 31 + row));
+      ctx.fillRect(bx0 + k * GRANITE_CELL, y, GRANITE_CELL, Math.min(GRANITE_CELL, y1 - y));
+    }
+  }
+
+  ctx.globalAlpha = life;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+  ctx.fillRect(bx0, y0, reach, 6);
+  ctx.fillRect(bx0, y1 - 6, reach, 6);
+
+  const h = y1 - y0;
+  ctx.fillStyle = 'rgba(232, 240, 255, 0.55)';
+  for (let v = 0; v < 4; v++) {
+    let vy = y0 + Math.floor(h * (0.2 + v * 0.2));
+    for (let k = 0; k < cols; k++) {
+      const step = hash(v * 17 + beam.r0, k - shift);
+      if (step < 0.3) vy -= 2;
+      else if (step > 0.7) vy += 2;
+      vy = Math.max(y0 + 6, Math.min(y1 - 8, vy));
+      ctx.fillRect(bx0 + k * GRANITE_CELL, vy, GRANITE_CELL, 2);
+    }
+  }
+
+  const cy = y0 + Math.floor(h / 2);
+  const flicker = 0.55 + 0.35 * Math.abs(Math.sin(time * 18));
+  ctx.fillStyle = `rgba(238, 244, 255, ${0.5 * flicker})`;
+  ctx.fillRect(bx0, cy - 6, reach, 12);
+  ctx.fillStyle = `rgba(255, 255, 255, ${flicker})`;
+  ctx.fillRect(bx0, cy - 2, reach, 4);
+  ctx.fillStyle = `rgba(238, 244, 255, ${0.35 * flicker})`;
+  circle(ctx, muzzle, cy, 26 + 6 * flicker);
+  ctx.fill();
+
+  for (let i = 0; i < 18; i++) {
+    const side = i % 2 ? 1 : -1;
+    const run = (time * (220 + (i % 4) * 60) + i * 53) % Math.max(1, reach);
+    const px = sdir > 0 ? x0 + run : x1 - run;
+    const py = side > 0 ? y1 + 3 + (i % 3) * 4 : y0 - 7 - (i % 3) * 4;
+    ctx.fillStyle = i % 3 === 0 ? '#d6d8de' : '#6f7380';
+    ctx.fillRect(px, py, 5, 4);
+  }
+  ctx.restore();
+}
+
+function drawSwarmBits(ctx, game, time) {
+  for (const p of game.players) {
+    if (!p.shadowSwarm) continue;
+    const rect = tileRect(p.col, p.row);
+    for (let k = 0; k < 6; k++) {
+      const a = time * 3 + k;
+      ctx.fillStyle = k % 2 ? '#d49bff' : '#f4f7fb';
+      ctx.fillRect(rect.x + 20 + Math.cos(a) * 18, rect.y + 10 + Math.sin(a * 1.3) * 10, 4, 4);
+    }
+  }
+}
+
+const IV_T = 10;
+
+function ivPoint(a, ctrl, b, u) {
+  const v = 1 - u;
+  return {
+    x: v * v * a.x + 2 * v * u * ctrl.x + u * u * b.x,
+    y: v * v * a.y + 2 * v * u * ctrl.y + u * u * b.y,
+  };
+}
+
+// Hana's IV line: the leash zone around the anchor tile, a sagging tube from Hana
+// to the foe with blood drops flowing back to her, and a bag that fills with the bill.
+function drawIvLine(ctx, game, p, pos, time) {
+  const iv = p.iv;
+  const foe = game.players[iv.foe];
+  if (!foe) return;
+  const life = Math.max(0, Math.min(1, (IV_T - iv.t) / 0.3, iv.t / 0.3));
+  const dist = Math.max(Math.abs(foe.col - iv.anchorC), Math.abs(foe.row - iv.anchorR));
+  const taut = dist >= IV_LEASH;
+  const warn = taut ? 0.5 + 0.5 * Math.abs(Math.sin(time * 12)) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = life;
+
+  const side = sideOfCol(iv.anchorC);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (sideOfCol(c) !== side) continue;
+      if (Math.max(Math.abs(c - iv.anchorC), Math.abs(r - iv.anchorR)) > IV_LEASH) continue;
+      const rect = tileRect(c, r);
+      ctx.fillStyle = alpha('#ff4f6d', 0.1 + warn * 0.08);
+      ctx.fillRect(rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 8);
+      ctx.fillStyle = alpha('#ff7d96', 0.75);
+      for (let x = rect.x + 6; x < rect.x + rect.w - 6; x += 10) {
+        ctx.fillRect(x, rect.y + 4, 5, 2);
+        ctx.fillRect(x, rect.y + rect.h - 6, 5, 2);
+      }
+      for (let y = rect.y + 6; y < rect.y + rect.h - 6; y += 10) {
+        ctx.fillRect(rect.x + 4, y, 2, 5);
+        ctx.fillRect(rect.x + rect.w - 6, y, 2, 5);
+      }
+    }
+  }
+  const anchor = tileCenter(iv.anchorC, iv.anchorR);
+  ctx.fillStyle = '#ff4f6d';
+  ctx.fillRect(anchor.x - 8, anchor.y - 1, 16, 3);
+  ctx.fillRect(anchor.x - 1, anchor.y - 8, 3, 16);
+
+  const hp = pos[p.id];
+  const fp = pos[foe.id];
+  const a = { x: hp.x, y: hp.y - 44 };
+  const b = { x: fp.x, y: fp.y - 44 };
+  const sag = taut ? 10 : 48;
+  const ctrl = { x: (a.x + b.x) / 2, y: Math.max(a.y, b.y) + sag + Math.sin(time * 3) * 4 };
+  const len = Math.hypot(b.x - a.x, b.y - a.y) + sag;
+  const n = Math.max(12, Math.floor(len / 3));
+  const pts = [];
+  for (let k = 0; k <= n; k++) pts.push(ivPoint(a, ctrl, b, k / n));
+  const layers = [
+    [8, 'rgba(20, 6, 12, 0.85)'],
+    [5, taut ? `rgba(255, ${Math.round(90 + 120 * warn)}, ${Math.round(110 + 100 * warn)}, 1)` : '#d8324f'],
+    [2, 'rgba(255, 214, 222, 0.8)'],
+  ];
+  for (const [s, color] of layers) {
+    ctx.fillStyle = color;
+    for (const q of pts) ctx.fillRect(Math.round(q.x - s / 2), Math.round(q.y - s / 2 - (s === 2 ? 1 : 0)), s, s);
+  }
+
+  for (let k = 0; k < 7; k++) {
+    const u = 1 - ((time * 0.7 + k / 7) % 1);
+    const q = ivPoint(a, ctrl, b, u);
+    ctx.fillStyle = '#ff2a4a';
+    ctx.fillRect(Math.round(q.x - 3), Math.round(q.y - 3), 6, 6);
+    ctx.fillStyle = '#ffd6de';
+    ctx.fillRect(Math.round(q.x - 2), Math.round(q.y - 2), 2, 2);
+  }
+
+  const bill = Math.round((iv.healed || 0) * 1.5);
+  const bx = Math.round(hp.x + 22);
+  const by = Math.round(hp.y - 112);
+  const fill = Math.min(1, bill / 40);
+  ctx.fillStyle = 'rgba(20, 6, 12, 0.85)';
+  ctx.fillRect(bx - 2, by - 2, 20, 28);
+  ctx.fillStyle = '#f4f7fb';
+  ctx.fillRect(bx, by, 16, 24);
+  ctx.fillStyle = '#ff2a4a';
+  const fh = Math.round(22 * fill);
+  ctx.fillRect(bx + 1, by + 23 - fh, 14, fh);
+  ctx.fillStyle = '#f4f7fb';
+  ctx.fillRect(bx + 6, by + 24, 4, 6);
+  ctx.globalAlpha = 1;
+  text(ctx, `${Math.ceil(iv.t)}s`, bx + 8, by - 10, { size: 10, color: '#ffd6de', align: 'center', baseline: 'middle' });
+  if (bill > 0) text(ctx, `${bill}`, bx + 8, by + 12, { size: 10, color: '#ffffff', align: 'center', baseline: 'middle' });
+  ctx.restore();
+}
+
 function drawTile(ctx, game, c, r, time) {
   const i = r * COLS + c;
   const tile = game.tiles[i];
   const { x, y, w, h } = tileRect(c, r);
-  const pal = SIDE_TILE[c < HALF ? 0 : 1];
+  const pal = domainPalette(game, c, r) || SIDE_TILE[c < HALF ? 0 : 1];
   // Chunky retro pads with a hard drop-shadow.
   ctx.fillStyle = pal.edge;
   ctx.fillRect(x + 2, y + 5, w, h);
@@ -577,27 +895,9 @@ function recipeOf(game, id) {
   return game?.pack?.RECIPE_BY_ID?.[id] || RECIPE_BY_ID[id] || null;
 }
 
-function drawTelegraph(ctx, s, time, game) {
-  const color = (s.kind === 'gas' ? gasInfo(game, s.gas)?.color : STRIKE_COLOR[s.kind]) || '#e9f6ff';
-  const k = Math.min(1, s.t / s.delay);
-  const blink = Math.floor(time * 12) % 2;
-  for (const i of s.tiles) {
-    const { x, y, w, h } = tileRect(colOf(i), rowOf(i));
-    ctx.fillStyle = alpha(color, 0.18 + 0.28 * k);
-    ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
-    ctx.strokeStyle = alpha(color, blink ? 1 : 0.55);
-    ctx.lineWidth = 3;
-    ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
-    const inset = Math.round((1 - k) * Math.min(w, h) * 0.35);
-    ctx.strokeStyle = alpha(color, 0.95);
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x + inset, y + inset, w - inset * 2, h - inset * 2);
-  }
-}
-
 // Marks the tile "4 ahead" of a human player: where their aimed recipes land.
 function drawAim(ctx, p, time) {
-  if (p.hp <= 0) return;
+  if (p.hp <= 0 || p.offBoard) return;
   const { x, y, w, h } = tileRect(p.col + (p.side === 0 ? HALF : -HALF), p.row);
   const color = playerColor(p.id);
   const cx = x + w / 2;
@@ -616,34 +916,6 @@ function drawAim(ctx, p, time) {
   }
   ctx.fillStyle = alpha(color, 0.9);
   ctx.fillRect(Math.round(cx - 2), Math.round(cy - 2), 4, 4);
-}
-
-function drawBolt(ctx, b) {
-  const row = tileCenter(0, b.row).y - 26;
-  const whole = Math.max(0, Math.min(COLS - 1, Math.floor(b.x)));
-  const next = Math.min(COLS - 1, whole + 1);
-  const x0 = tileCenter(whole, b.row).x;
-  const x = x0 + (tileCenter(next, b.row).x - x0) * Math.max(0, Math.min(1, b.x - whole));
-  const color = BOLT_COLOR[b.kind] || '#e9f6ff';
-  const ix = Math.round(x);
-  const iy = Math.round(row);
-  if (b.shape === 'wave') {
-    drawAcidWave(ctx, b, ix);
-    return;
-  }
-  const trailDir = viewDir(b.dir);
-  // Square trail + diamond tip reads as retro projectile.
-  for (let t = 0; t < 7; t++) {
-    const px = ix - trailDir * t * 8;
-    const s = 8 - Math.floor(t / 2);
-    ctx.fillStyle = alpha(color, 1 - t * 0.12);
-    ctx.fillRect(px - s / 2, iy - s / 2, s, s);
-  }
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(ix - 4, iy - 2, 8, 4);
-  ctx.fillRect(ix - 2, iy - 4, 4, 8);
-  ctx.fillStyle = color;
-  ctx.fillRect(ix - 2, iy - 2, 4, 4);
 }
 
 // Slow crest: a tall leading lip with a short wash behind it.

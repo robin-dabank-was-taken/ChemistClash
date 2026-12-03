@@ -1,7 +1,7 @@
 // Physics recipe effects — same combat verbs as chemistry, glitch zones instead of gas.
 import { COLS, ROWS, HALF } from '../../data.js';
 import {
-  idx, colOf, rowOf, halfTiles, shapeTiles, emit, damage, heal, shieldUp,
+  idx, colOf, rowOf, halfTiles, shapeTiles, emit, damage, heal, shieldUp, inField,
   ignite, raiseWall, addStrike, addBolt, glitchify, clearGlitches, leapStrike,
 } from '../../sim/world.js';
 import { modDamage, modHeal, modShield, modDuration } from '../../sim/traits.js';
@@ -256,7 +256,20 @@ export const EFFECTS = {
     shieldUp(game, p, modShield(p, 26, 'barrier'), modDuration(p, 'barrier', 8));
   },
 
-  coherence(game, p) { heal(game, p, modHeal(p, 20)); },
+  coherence(game, p) {
+    if (p.granite?.t > 0) {
+      const foe = game.players[1 - p.id];
+      const spots = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+      for (const [dc, dr] of spots) {
+        const c = foe.col + dc;
+        const r = foe.row + dr;
+        if (inField(c, r)) raiseWall(game, idx(c, r), 4);
+      }
+      emit(game, 'status', { pid: p.id, status: 'cage' });
+      return;
+    }
+    heal(game, p, modHeal(p, 20));
+  },
   coolbath(game, p) { heal(game, p, modHeal(p, 18)); },
   restore(game, p) {
     heal(game, p, modHeal(p, 32));

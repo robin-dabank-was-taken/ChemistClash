@@ -9,6 +9,7 @@ import { SOLO_BIND_ROWS, codeLabel } from '../controls.js';
 import { drawPortrait } from './chemist.js';
 import { W, H, FIELD_Y, FIELD_BOTTOM, PLAYER_COLORS, playerColor } from './layout.js';
 import { rr, circle, hash, alpha, text, font, wrap, formula, keycap } from './draw.js';
+import { useScroll, paintScrollbar } from './scroll.js';
 
 const INK = '#dbe6f7';
 const DIM = '#7f8da6';
@@ -358,7 +359,7 @@ function titleTiles(ctx, word, y, time, offset) {
   });
 }
 
-export const MENU = ['bot', 'local', 'online', 'book', 'controls', 'howto'];
+export const MENU = ['bot', 'local', 'online', 'book', 'controls', 'howto', 'account'];
 const MENU_LABEL = {
   bot: 'PLAY VS COMPUTER',
   local: '2 PLAYERS, ONE KEYBOARD',
@@ -366,6 +367,7 @@ const MENU_LABEL = {
   book: 'RECIPE BOOK',
   controls: 'CONTROLS · REBIND',
   howto: 'HOW TO PLAY',
+  account: 'ACCOUNT',
 };
 
 // Returns the clickable rectangle of every item so the mouse works too.
@@ -386,9 +388,9 @@ export function drawMenu(ctx, menu, levels, time) {
   const rects = [];
   MENU.forEach((id, k) => {
     const w = 470;
-    const h = 40;
+    const h = 36;
     const x = (W - w) / 2;
-    const y = 292 + k * 46;
+    const y = 300 + k * 42;
     const on = menu.index === k;
     rr(ctx, x, y, w, h, 12);
     ctx.fillStyle = on ? alpha(PLAYER_COLORS[0], 0.2) : 'rgba(255,255,255,0.04)';
@@ -396,7 +398,10 @@ export function drawMenu(ctx, menu, levels, time) {
     ctx.strokeStyle = on ? PLAYER_COLORS[0] : '#2a3650';
     ctx.lineWidth = on ? 2 : 1;
     ctx.stroke();
-    text(ctx, MENU_LABEL[id], x + 22, y + h / 2 + 1, { size: 17, color: on ? '#ffffff' : INK, baseline: 'middle' });
+    const label = id === 'account' && menu.accountName
+      ? `ACCOUNT · ${menu.accountName}`
+      : MENU_LABEL[id];
+    text(ctx, label, x + 22, y + h / 2 + 1, { size: 16, color: on ? '#ffffff' : INK, baseline: 'middle' });
     if (id === 'bot') {
       text(ctx, `◀  ${levels[menu.level].toUpperCase()}  ▶`, x + w - 22, y + h / 2 + 1, {
         size: 14, color: on ? PLAYER_COLORS[0] : DIM, align: 'right', baseline: 'middle',
@@ -404,8 +409,120 @@ export function drawMenu(ctx, menu, levels, time) {
     }
     rects.push({ id, k, x, y, w, h });
   });
-  text(ctx, 'W / S choose   ·   A / D difficulty   ·   ENTER select   ·   M mute', W / 2, 594, { size: 12, color: DIM, align: 'center' });
+  text(ctx, 'W / S choose   ·   A / D difficulty   ·   ENTER select   ·   M mute', W / 2, 680, { size: 12, color: DIM, align: 'center' });
   return rects;
+}
+
+function fieldBox(ctx, label, value, x, y, w, focused, secret, time) {
+  text(ctx, label, x, y, { size: 12, color: DIM, weight: 400 });
+  rr(ctx, x, y + 18, w, 40, 8);
+  ctx.fillStyle = focused ? 'rgba(61,139,253,0.16)' : 'rgba(255,255,255,0.04)';
+  ctx.fill();
+  ctx.strokeStyle = focused ? PLAYER_COLORS[0] : '#2a3650';
+  ctx.lineWidth = focused ? 2 : 1;
+  ctx.stroke();
+  const shown = secret ? '•'.repeat(value.length) : value;
+  const caret = focused && Math.floor(time * 2) % 2 === 0 ? '▌' : '';
+  text(ctx, (shown || '') + caret, x + 14, y + 39, { size: 16, color: '#ffffff', baseline: 'middle', weight: 400 });
+  return { x, y: y + 18, w, h: 40 };
+}
+
+export function drawAccount(ctx, account, time) {
+  shade(ctx, 0.55);
+  rr(ctx, (W - 560) / 2, 48, 560, 580, 18);
+  ctx.fillStyle = 'rgba(7, 11, 20, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#2a3650';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  text(ctx, 'ACCOUNT', W / 2, 86, { size: 30, color: '#ffffff', align: 'center' });
+  account.rects = [];
+  const boxW = 460;
+  const x = (W - boxW) / 2;
+  if (account.user) {
+    text(ctx, account.user.admin ? 'Admin account · Sidor is on the select screen' : 'Signed in', W / 2, 108, {
+      size: 14, color: account.user.admin ? '#5ce1ff' : DIM, align: 'center', weight: 400,
+    });
+    text(ctx, account.user.username, W / 2, 150, { size: 22, color: PLAYER_COLORS[0], align: 'center' });
+    const name = fieldBox(ctx, 'DISPLAY NAME', account.fields.name || '', x, 190, boxW, account.focus === 'name', false, time);
+    account.rects.push({ id: 'name', ...name });
+    text(ctx, account.elo != null ? `Ranked Elo  ${account.elo}` : 'Ranked Elo  —', W / 2, 290, {
+      size: 16, color: INK, align: 'center', weight: 400,
+    });
+    const actions = [
+      { id: 'save', label: 'SAVE NAME' },
+      { id: 'logout', label: 'LOG OUT' },
+    ];
+    actions.forEach((action, i) => {
+      const y = 330 + i * 58;
+      const on = account.focus === action.id;
+      rr(ctx, x, y, boxW, 46, 10);
+      ctx.fillStyle = on ? alpha(PLAYER_COLORS[0], 0.2) : 'rgba(255,255,255,0.04)';
+      ctx.fill();
+      ctx.strokeStyle = on ? PLAYER_COLORS[0] : '#2a3650';
+      ctx.lineWidth = on ? 2 : 1;
+      ctx.stroke();
+      text(ctx, action.label, W / 2, y + 24, { size: 16, color: on ? '#ffffff' : INK, align: 'center', baseline: 'middle' });
+      account.rects.push({ id: action.id, x, y, w: boxW, h: 46 });
+    });
+    text(ctx, '↑↓ move   ·   type a name   ·   ENTER confirm   ·   ESC back', W / 2, 660, {
+      size: 12, color: DIM, align: 'center',
+    });
+  } else {
+    text(ctx, account.mode === 'register' ? 'Create an account' : 'Sign in', W / 2, 108, {
+      size: 16, color: DIM, align: 'center', weight: 400,
+    });
+    const modes = [
+      { id: 'login', label: 'LOG IN' },
+      { id: 'register', label: 'REGISTER' },
+    ];
+    modes.forEach((mode, i) => {
+      const w = 210;
+      const mx = x + i * 250;
+      const on = account.mode === mode.id;
+      rr(ctx, mx, 132, w, 40, 8);
+      ctx.fillStyle = on ? alpha(PLAYER_COLORS[0], 0.22) : 'rgba(255,255,255,0.04)';
+      ctx.fill();
+      ctx.strokeStyle = on ? PLAYER_COLORS[0] : '#2a3650';
+      ctx.lineWidth = on ? 2 : 1;
+      ctx.stroke();
+      text(ctx, mode.label, mx + w / 2, 153, { size: 15, color: on ? '#ffffff' : INK, align: 'center', baseline: 'middle' });
+      account.rects.push({ id: mode.id, x: mx, y: 132, w, h: 40 });
+    });
+    const userBox = fieldBox(ctx, 'USERNAME', account.fields.username || '', x, 196, boxW, account.focus === 'username', false, time);
+    account.rects.push({ id: 'username', ...userBox });
+    const passBox = fieldBox(ctx, 'PASSWORD', account.fields.password || '', x, 268, boxW, account.focus === 'password', true, time);
+    account.rects.push({ id: 'password', ...passBox });
+    let submitY = 360;
+    if (account.mode === 'register') {
+      const nameBox = fieldBox(ctx, 'DISPLAY NAME', account.fields.name || '', x, 340, boxW, account.focus === 'name', false, time);
+      account.rects.push({ id: 'name', ...nameBox });
+      submitY = 432;
+    }
+    const onSubmit = account.focus === 'submit';
+    rr(ctx, x, submitY, boxW, 46, 10);
+    ctx.fillStyle = onSubmit ? alpha(PLAYER_COLORS[0], 0.22) : 'rgba(255,255,255,0.04)';
+    ctx.fill();
+    ctx.strokeStyle = onSubmit ? PLAYER_COLORS[0] : '#2a3650';
+    ctx.lineWidth = onSubmit ? 2 : 1;
+    ctx.stroke();
+    text(ctx, account.busy ? 'WORKING…' : (account.mode === 'register' ? 'CREATE ACCOUNT' : 'SIGN IN'), W / 2, submitY + 24, {
+      size: 16, color: onSubmit ? '#ffffff' : INK, align: 'center', baseline: 'middle',
+    });
+    account.rects.push({ id: 'submit', x, y: submitY, w: boxW, h: 46 });
+    text(ctx, 'Guest play still works. Ranked Elo is stored on the account.', W / 2, 560, {
+      size: 13, color: DIM, align: 'center', weight: 400,
+    });
+    text(ctx, '← → log in / register   ·   ↑↓ field   ·   ENTER submit   ·   ESC back', W / 2, 660, {
+      size: 12, color: DIM, align: 'center',
+    });
+  }
+  if (account.error) {
+    ctx.font = font(14);
+    wrap(ctx, account.error, 520).forEach((line, i) => {
+      text(ctx, line, W / 2, 600 + i * 20, { size: 14, color: '#ff8f7a', align: 'center', weight: 400 });
+    });
+  }
 }
 
 function keyRow(ctx, x, y, caps, label) {
@@ -423,7 +540,7 @@ const RULES = [
   'Pick Chemistry or Physics on character select. Chemists mix atoms (H, C, N…); physicists mix quanta (e, p, γ, q, n, B, ℏ, T) into different reactions.',
   'Each scientist buffs one family and weakens another. Chemistry nuke is Andrographolide; Physics nuke is Hawking Collapse.',
   'Online rooms use the same bindings as versus the computer. Two players on one keyboard: P1 is WASD with C for the skill, and P2 is the card on the right.',
-  'Each character has a unique basic skill (E) that deals 2 damage plus a rider. Chem: Yui wall, Rin lifesteal. Phys: Minjae leap, Yerin barrier, Doyun lifesteal, Hajun probability dash.',
+  'Each character has a unique basic skill (E, 5s) and an ultimate (R). The ultimate meter fills only from damage you deal. After 5 seconds without being hit, you regain 1 HP every 2 seconds.',
   'Online: Quick Match pairs nearby Elo (starts at 1000). Or host/join a private room code — private games do not change rating.',
   'Your hotbar always holds 5 pieces. The moment you throw one, a new one takes its place.',
   'Throw pieces into the active pot to build a formula, then confirm to react. Pots hold as many as you like.',
@@ -466,18 +583,24 @@ export function drawControls(ctx, controls) {
   }
 }
 
-export function drawHowTo(ctx) {
+function cardHeight(card) {
+  return 40 + card.rows.length * 26 + (card.note ? 22 : 14);
+}
+
+export function drawHowTo(ctx, scroll = { y: 0 }) {
   shade(ctx, 0.55);
-  text(ctx, 'HOW TO PLAY', W / 2, 52, { size: 30, color: '#ffffff', align: 'center' });
+  text(ctx, 'HOW TO PLAY', W / 2, 36, { size: 28, color: '#ffffff', align: 'center' });
   const cards = [
     {
-      x: 70, title: 'VS COMPUTER', color: PLAYER_COLORS[0],
+      x: 56, title: 'VS COMPUTER', color: PLAYER_COLORS[0],
       rows: [
         [['↑', '←', '↓', '→'], 'Move one tile'],
         [['A', '…', 'G'], 'Throw that hotbar atom into the active pot'],
         [['Q'], 'Select pot A'],
         [['W'], 'Select pot B'],
         [['E'], 'Character skill (5s cooldown)'],
+        [['R'], 'Ultimate (fills from damage dealt)'],
+        [['C'], 'Confirm reaction (domain fire while your ult is up)'],
         [['C'], 'Confirm reaction'],
         [['V'], 'Empty the active pot'],
         [['SPACE'], 'Fire bolt (2 dmg)'],
@@ -485,7 +608,7 @@ export function drawHowTo(ctx) {
       ],
     },
     {
-      x: 660, title: '2 PLAYERS (P2)', color: PLAYER_COLORS[1],
+      x: 650, title: '2 PLAYERS (P2)', color: PLAYER_COLORS[1],
       rows: [
         [['I', 'J', 'K', 'L'], 'Move (arrows also work)'],
         [['6', '…', '0'], 'Throw that hotbar atom into the active pot'],
@@ -497,30 +620,47 @@ export function drawHowTo(ctx) {
       note: 'P1: WASD, Q toggle, E, X, C skill.',
     },
   ];
+  const view = { x: 40, y: 64, w: W - 80, h: H - 64 - 32 };
+  ctx.font = font(15, 400);
+  const ruleLines = RULES.map((rule) => wrap(ctx, rule, view.w - 90));
+  const cardsH = Math.max(...cards.map(cardHeight));
+  let contentH = cardsH + 18;
+  for (const lines of ruleLines) contentH += lines.length * 22 + 12;
+  const offset = useScroll(scroll, contentH, view.h);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(view.x, view.y, view.w - 18, view.h);
+  ctx.clip();
+  ctx.translate(0, view.y - offset);
   for (const c of cards) {
-    rr(ctx, c.x, 64, 550, 276, 14);
+    const h = cardHeight(c);
+    rr(ctx, c.x, 0, 540, h, 14);
     ctx.fillStyle = 'rgba(13,20,36,0.94)';
     ctx.fill();
     ctx.strokeStyle = alpha(c.color, 0.5);
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    text(ctx, c.title, c.x + 22, 86, { size: 16, color: c.color });
-    c.rows.forEach((row, i) => keyRow(ctx, c.x + 22, 98 + i * 26, row[0], row[1]));
-    if (c.note) text(ctx, c.note, c.x + 22, 262, { size: 11, color: DIM, weight: 400 });
+    text(ctx, c.title, c.x + 22, 22, { size: 16, color: c.color });
+    c.rows.forEach((row, i) => keyRow(ctx, c.x + 22, 36 + i * 26, row[0], row[1]));
+    if (c.note) text(ctx, c.note, c.x + 22, 36 + c.rows.length * 26 + 4, { size: 11, color: DIM, weight: 400 });
   }
-  let y = 356;
-  for (const rule of RULES) {
-    circle(ctx, 84, y - 5, 3.5);
+  let y = cardsH + 22;
+  ruleLines.forEach((lines) => {
+    circle(ctx, 56, y - 5, 3.5);
     ctx.fillStyle = PLAYER_COLORS[0];
     ctx.fill();
-    ctx.font = font(15, 400);
-    for (const line of wrap(ctx, rule, 1090)) {
-      text(ctx, line, 100, y, { size: 15, color: INK, weight: 400 });
+    for (const line of lines) {
+      text(ctx, line, 72, y, { size: 15, color: INK, weight: 400 });
       y += 22;
     }
     y += 12;
-  }
-  text(ctx, 'TAB opens the recipe book at any time   ·   ESC back', W / 2, 700, { size: 12, color: DIM, align: 'center' });
+  });
+  ctx.restore();
+  paintScrollbar(ctx, view.x + view.w - 12, view.y, 10, view.h, scroll);
+  const hint = scroll.max > 0
+    ? 'Wheel or ↑↓ to scroll   ·   TAB opens the recipe book   ·   ESC back'
+    : 'TAB opens the recipe book at any time   ·   ESC back';
+  text(ctx, hint, W / 2, H - 16, { size: 12, color: DIM, align: 'center' });
 }
 
 export function bookPagesFor(packId = DEFAULT_PACK_ID) {
@@ -538,24 +678,34 @@ export function bookPagesFor(packId = DEFAULT_PACK_ID) {
 /** @deprecated prefer bookPagesFor(packId); kept for menu-book length */
 export const BOOK_PAGES = bookPagesFor(DEFAULT_PACK_ID).length;
 
-export function drawBook(ctx, pageIndex, packId = DEFAULT_PACK_ID) {
+export function drawBook(ctx, pageIndex, packId = DEFAULT_PACK_ID, scroll = { y: 0 }) {
   const pages = bookPagesFor(packId);
   const page = pages[pageIndex % pages.length];
   const pack = getPack(packId);
   shade(ctx, 0.92);
-  text(ctx, 'RECIPE BOOK', 45, 42, { size: 26, color: '#ffffff' });
-  text(ctx, `${pack.name} · ${page.title}   ·   page ${(pageIndex % pages.length) + 1} of ${pages.length}`, 45, 63, {
+  text(ctx, 'RECIPE BOOK', 45, 36, { size: 26, color: '#ffffff' });
+  text(ctx, `${pack.name} · ${page.title}   ·   page ${(pageIndex % pages.length) + 1} of ${pages.length}`, 45, 58, {
     size: 12, color: PLAYER_COLORS[0],
   });
-  text(ctx, 'A / D page   ·   Q chemistry / W physics   ·   TAB / ESC close', W - 45, 42, {
-    size: 12, color: DIM, align: 'right',
-  });
-  text(ctx, 'Times are at normal lab temperature', W - 45, 63, { size: 12, color: DIM, align: 'right', weight: 400 });
+  const view = { x: 28, y: 74, w: W - 48, h: H - 74 - 28 };
   const cw = 390;
   const ch = 96;
+  const rows = Math.ceil(page.recipes.length / 3) || 1;
+  const contentH = rows * (ch + 9);
+  const offset = useScroll(scroll, contentH, view.h);
+  const nav = scroll.max > 0
+    ? 'Wheel or ↑↓ scroll   ·   A / D page   ·   Q / W pack   ·   TAB / ESC close'
+    : 'A / D page   ·   Q chemistry / W physics   ·   TAB / ESC close';
+  text(ctx, nav, W - 36, 36, { size: 12, color: DIM, align: 'right' });
+  text(ctx, 'Times are at normal lab temperature', W - 36, 58, { size: 12, color: DIM, align: 'right', weight: 400 });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(view.x, view.y, view.w - 16, view.h);
+  ctx.clip();
+  ctx.translate(0, view.y - offset);
   page.recipes.forEach((r, n) => {
-    const x = 45 + (n % 3) * (cw + 10);
-    const y = 80 + Math.floor(n / 3) * (ch + 9);
+    const x = 36 + (n % 3) * (cw + 10);
+    const y = Math.floor(n / 3) * (ch + 9);
     const nuke = r.tag === 'nuke';
     rr(ctx, x, y, cw, ch, 10);
     ctx.fillStyle = nuke ? 'rgba(52,42,14,0.96)' : 'rgba(19,29,50,0.96)';
@@ -574,6 +724,8 @@ export function drawBook(ctx, pageIndex, packId = DEFAULT_PACK_ID) {
       text(ctx, line, x + 128, y + 46 + k * 15, { size: 12.5, color: '#c5d2e6', weight: 400 });
     });
   });
+  ctx.restore();
+  paintScrollbar(ctx, view.x + view.w - 10, view.y, 10, view.h, scroll);
 }
 
 export function drawCountdown(ctx, game) {

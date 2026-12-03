@@ -7,11 +7,12 @@ import { normalizeCode } from './config.js';
 const TICK = 1 / 20;
 
 export class Room {
-  constructor(code, { broadcast, onEmpty, reportRankedResult } = {}) {
+  constructor(code, { broadcast, onEmpty, reportRankedResult, identify } = {}) {
     this.code = normalizeCode(code);
     this.broadcast = broadcast || (() => {});
     this.onEmpty = onEmpty || (() => {});
     this.reportRankedResult = reportRankedResult || null;
+    this.identify = identify || (async () => null);
     this.clients = new Map(); // connId -> { conn, pid, name, characterId, ready, playerId }
     this.game = null;
     this.loop = null;
@@ -72,12 +73,45 @@ export class Room {
       ready: false,
       playerId: null,
       elo: null,
+      admin: false,
     };
     this.clients.set(id, client);
     this.send(conn, {
       type: 'welcome', pid, code: this.code,
       ranked: this.ranked, matchId: this.matchId,
     });
+    this.sendAll(this.lobbyState());
+  }
+
+  async applyHello(client, msg) {
+    client.admin = false;
+    client.account = false;
+    if (typeof msg.token === 'string' && msg.token) {
+      try {
+        const user = await this.identify(msg.token);
+        if (user) {
+          client.admin = !!user.admin;
+          client.playerId = user.playerId;
+          client.name = user.name;
+          client.account = true;
+        }
+      } catch { /* stay a guest */ }
+    }
+    if (!client.account) {
+      if (typeof msg.name === 'string' && msg.name.trim()) {
+        client.name = msg.name.trim().slice(0, 18);
+      }
+      if (typeof msg.playerId === 'string' && msg.playerId) {
+        client.playerId = msg.playerId.slice(0, 64);
+      }
+    }
+    if (typeof msg.elo === 'number' && Number.isFinite(msg.elo)) {
+      client.elo = Math.round(msg.elo);
+    }
+    if (msg.ranked && typeof msg.matchId === 'string' && msg.matchId) {
+      this.ranked = true;
+      this.matchId = msg.matchId.slice(0, 64);
+    }
     this.sendAll(this.lobbyState());
   }
 
@@ -90,21 +124,7 @@ export class Room {
 
     switch (msg.type) {
       case 'hello':
-        if (typeof msg.name === 'string' && msg.name.trim()) {
-          client.name = msg.name.trim().slice(0, 18);
-        }
-        if (typeof msg.playerId === 'string' && msg.playerId) {
-          client.playerId = msg.playerId.slice(0, 64);
-        }
-        if (typeof msg.elo === 'number' && Number.isFinite(msg.elo)) {
-          client.elo = Math.round(msg.elo);
-        }
-        if (msg.ranked && typeof msg.matchId === 'string' && msg.matchId) {
-          this.ranked = true;
-          this.matchId = msg.matchId.slice(0, 64);
-        }
-        this.sendAll(this.lobbyState());
-        break;
+        return this.applyHello(client, msg);
 
       case 'ready': {
         if (this.phase !== 'lobby') break;
@@ -113,9 +133,13 @@ export class Room {
           this.send(conn, { type: 'error', message: 'Pick a chemist first.' });
           break;
         }
+        if (getCharacter(id).admin && !client.admin) {
+          this.send(conn, { type: 'error', message: 'Sidor is only for the admin account.' });
+          break;
+        }
         client.characterId = id;
         client.ready = true;
-        if (typeof msg.name === 'string' && msg.name.trim()) {
+        if (!client.account && typeof msg.name === 'string' && msg.name.trim()) {
           client.name = msg.name.trim().slice(0, 18);
         }
         this.sendAll(this.lobbyState());

@@ -6,26 +6,28 @@ import {
   SOLO_BIND_ROWS, getSoloBinds, rebindSolo, resetSoloBinds, loadSoloBinds,
 } from './controls.js';
 import {
-  SELECTABLE_CHARACTERS, ADMIN_CHARACTER, listSelectable, unlockAdmin, isAdminUnlocked,
+  SELECTABLE_CHARACTERS, ADMIN_CHARACTER, listSelectable, setAdminAccess, isAdminUnlocked,
   pickBotCharacter, getCharacter,
 } from './characters.js';
-import { feedKonami } from './konami.js';
 import { Sfx } from './audio.js';
 import { W, H, beginView, endView } from './render/layout.js';
 import { text } from './render/draw.js';
 import { FieldView } from './render/field.js';
 import { drawTopBar, drawThermometers, drawPanel } from './render/hud.js';
 import { preloadPortraits } from './render/sprites.js';
+import { drawUltSplash } from './render/ultSplash.js';
+import { nudgeScroll, dragScroll, barContains } from './render/scroll.js';
 import {
   MENU, BOOK_PAGES, bookPagesFor, drawBackdrop, drawMenu, drawHowTo, drawBook, drawSelect,
   drawCountdown, drawPause, drawResult, drawOnlineGate, drawOnlineJoin, drawOnlineLobby,
-  drawOnlineQueue, drawControls,
+  drawOnlineQueue, drawControls, drawAccount,
 } from './render/screens.js';
 import {
   NetClient, makeRoomCode, applyNetFrame, isValidCode, normalizeCode,
   resolveNet, netSetupHint, describeNet,
 } from './net/client.js';
-import { getPlayerId, getPlayerName } from './net/identity.js';
+import { getAccount, getPlayerId, getPlayerName, loadStoredAccount } from './net/identity.js';
+import { loginAccount, logoutAccount, refreshAccount, registerAccount, renameAccount } from './net/session.js';
 import { DEFAULT_ELO } from './net/elo.js';
 
 const STEP = 1 / 60;
@@ -43,11 +45,13 @@ preloadPortraits([...SELECTABLE_CHARACTERS, ADMIN_CHARACTER]);
 export const app = {
   screen: 'menu', // menu | howto | select | online | join | queue | lobby | controls | game
   eloResult: null,
-  menu: { index: 0, level: 0 },
+  menu: { index: 0, level: 0, accountName: null },
   menuRects: [],
   book: false,
   bookPage: 0,
   bookPackId: 'chemistry',
+  bookScroll: { y: 0 },
+  howtoScroll: { y: 0 },
   mode: 'bot',
   select: null,
   picks: [null, null],
@@ -63,6 +67,9 @@ export const app = {
 };
 
 loadSoloBinds();
+loadStoredAccount();
+syncAdmin();
+void refreshAccount().then(() => syncAdmin());
 
 function resize() {
   const fit = Math.min(window.innerWidth / W, window.innerHeight / H);
@@ -371,16 +378,146 @@ function lockSelect() {
   startMatch(s.mode, s.picks);
 }
 
-/** Konami complete: unlock Sidor and immediately lock them in on select. */
-function konamiSelectSidor() {
-  unlockAdmin();
-  const s = app.select;
-  if (!s) return false;
-  const roster = listSelectable();
-  const i = roster.findIndex((c) => c.id === ADMIN_CHARACTER.id);
-  if (i < 0) return false;
-  s.cursor = i;
-  lockSelect();
+function syncAdmin() {
+  const user = getAccount();
+  setAdminAccess(!!user?.admin);
+  app.menu.accountName = user?.name || null;
+}
+
+function openAccount() {
+  const user = getAccount();
+  app.account = {
+    mode: 'login',
+    focus: user ? 'name' : 'username',
+    fields: { username: '', password: '', name: user?.name || '' },
+    user: user ? { username: user.username, name: user.name, admin: !!user.admin, playerId: user.playerId } : null,
+    error: null,
+    busy: false,
+    elo: null,
+    rects: [],
+  };
+  app.screen = 'account';
+  void refreshAccount().then((next) => {
+    syncAdmin();
+    if (app.screen !== 'account' || !app.account) return;
+    if (!next) {
+      app.account.user = null;
+      app.account.focus = 'username';
+      app.account.fields.password = '';
+      return;
+    }
+    app.account.user = {
+      username: next.username, name: next.name, admin: !!next.admin, playerId: next.playerId,
+    };
+    app.account.fields.name = next.name;
+    if (!accountOrder().includes(app.account.focus)) app.account.focus = 'name';
+  });
+  void net.fetchElo().then((elo) => {
+    if (app.account) app.account.elo = elo;
+  }).catch(() => {});
+}
+
+function accountOrder() {
+  const a = app.account;
+  if (a.user) return ['name', 'save', 'logout'];
+  return a.mode === 'register'
+    ? ['username', 'password', 'name', 'submit']
+    : ['username', 'password', 'submit'];
+}
+
+async function submitAccount() {
+  const a = app.account;
+  if (!a || a.busy) return;
+  a.error = null;
+  a.busy = true;
+  try {
+    if (a.user) {
+      if (a.focus === 'logout') {
+        await logoutAccount();
+        syncAdmin();
+        a.user = null;
+        a.fields.password = '';
+        a.focus = 'username';
+        a.elo = null;
+        sfx.play('menu');
+      } else {
+        const next = await renameAccount(a.fields.name);
+        a.user.name = next.name;
+        a.fields.name = next.name;
+        syncAdmin();
+        sfx.play('select');
+      }
+    } else {
+      const next = a.mode === 'register'
+        ? await registerAccount({
+          username: a.fields.username,
+          password: a.fields.password,
+          name: a.fields.name || a.fields.username,
+        })
+        : await loginAccount({ username: a.fields.username, password: a.fields.password });
+      a.user = { username: next.username, name: next.name, admin: !!next.admin, playerId: next.playerId };
+      a.fields.password = '';
+      a.fields.name = next.name;
+      a.focus = 'name';
+      syncAdmin();
+      sfx.play('select');
+      const elo = await net.fetchElo().catch(() => null);
+      if (app.account) app.account.elo = elo;
+    }
+  } catch (err) {
+    a.error = err.message || 'Could not save the account.';
+  } finally {
+    a.busy = false;
+  }
+}
+
+function onAccountKey(e) {
+  const a = app.account;
+  if (!a) return true;
+  const code = e.code;
+  if (code === 'Escape') {
+    app.screen = 'menu';
+    return true;
+  }
+  if (a.busy) return true;
+  if (!a.user && (code === 'ArrowLeft' || code === 'ArrowRight')) {
+    a.mode = a.mode === 'login' ? 'register' : 'login';
+    a.focus = 'username';
+    a.error = null;
+    sfx.play('menu');
+    return true;
+  }
+  const order = accountOrder();
+  if (!order.includes(a.focus)) a.focus = order[0];
+  if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'Tab') {
+    if (e.repeat) return true;
+    const dir = code === 'ArrowUp' || (code === 'Tab' && e.shiftKey) ? -1 : 1;
+    const i = Math.max(0, order.indexOf(a.focus));
+    a.focus = order[(i + dir + order.length) % order.length];
+    sfx.play('menu');
+    return true;
+  }
+  if (code === 'Backspace') {
+    if (a.focus === 'username' || a.focus === 'password' || a.focus === 'name') {
+      a.fields[a.focus] = (a.fields[a.focus] || '').slice(0, -1);
+    }
+    return true;
+  }
+  if (CONFIRM.includes(code)) {
+    if (!e.repeat) void submitAccount();
+    return true;
+  }
+  const ch = e.key && e.key.length === 1 ? e.key : '';
+  if (!ch) return true;
+  if (a.focus === 'username') {
+    if (/^[a-z0-9_]$/i.test(ch) && a.fields.username.length < 16) {
+      a.fields.username += ch.toLowerCase();
+    }
+  } else if (a.focus === 'password') {
+    if (ch !== ' ' && a.fields.password.length < 64) a.fields.password += ch;
+  } else if (a.focus === 'name') {
+    if (/^[A-Za-z0-9 ._-]$/.test(ch) && a.fields.name.length < 18) a.fields.name += ch;
+  }
   return true;
 }
 
@@ -444,7 +581,10 @@ function chooseMenu(id) {
     };
     app.screen = 'online';
     void refreshGateElo();
-  } else if (id === 'book') app.book = true;
+  } else if (id === 'book') {
+    app.book = true;
+    app.bookScroll.y = 0;
+  }
   else if (id === 'controls') {
     app.controls = {
       index: 0,
@@ -454,39 +594,23 @@ function chooseMenu(id) {
       flash: null,
     };
     app.screen = 'controls';
-  } else app.screen = 'howto';
+  } else if (id === 'account') {
+    openAccount();
+  } else {
+    app.howtoScroll.y = 0;
+    app.screen = 'howto';
+  }
 }
 
 const CONFIRM = ['Enter', 'NumpadEnter', 'Space'];
 
-function onKey(code, repeat) {
+function onKey(e) {
+  const code = e.code;
+  const repeat = e.repeat;
+  if (app.screen === 'account') return onAccountKey(e);
   if (code === 'KeyM') {
     if (!repeat) sfx.muted = !sfx.muted;
     return true;
-  }
-  // Konami works on menu / select / lobby / online gate — Enter finishes and selects.
-  if (!repeat && (app.screen === 'menu' || app.screen === 'select' || app.screen === 'lobby'
-    || app.screen === 'online' || app.screen === 'join' || app.screen === 'queue')) {
-    if (feedKonami(code)) {
-      unlockAdmin();
-      sfx.play('select');
-      if (app.screen === 'select') {
-        konamiSelectSidor();
-        return true;
-      }
-      // Off select: unlock, jump to character select for current mode, lock Sidor.
-      if (app.screen === 'menu') {
-        beginSelect(app.mode === 'local' ? 'local' : 'bot');
-        konamiSelectSidor();
-        return true;
-      }
-      if (app.screen === 'lobby' || (app.mode === 'online' && app.online)) {
-        openOnlineSelect();
-        konamiSelectSidor();
-        return true;
-      }
-      return true;
-    }
   }
   if (app.book) {
     if (repeat) return true;
@@ -494,25 +618,33 @@ function onKey(code, repeat) {
     else if (code === 'KeyQ') {
       app.bookPackId = 'chemistry';
       app.bookPage = 0;
+      app.bookScroll.y = 0;
       sfx.play('menu');
     } else if (code === 'KeyW') {
       app.bookPackId = 'physics';
       app.bookPage = 0;
+      app.bookScroll.y = 0;
       sfx.play('menu');
     } else if (code === 'KeyA' || code === 'ArrowLeft') {
       const packId = app.game?.packId || app.bookPackId || 'chemistry';
       const n = bookPagesFor(packId).length;
       app.bookPage = (app.bookPage + n - 1) % n;
+      app.bookScroll.y = 0;
     } else if (code === 'KeyD' || code === 'ArrowRight') {
       const packId = app.game?.packId || app.bookPackId || 'chemistry';
       const n = bookPagesFor(packId).length;
       app.bookPage = (app.bookPage + 1) % n;
-    }
+      app.bookScroll.y = 0;
+    } else if (code === 'ArrowUp') nudgeScroll(app.bookScroll, -48);
+    else if (code === 'ArrowDown') nudgeScroll(app.bookScroll, 48);
+    else if (code === 'PageUp') nudgeScroll(app.bookScroll, -(app.bookScroll.viewH || 400));
+    else if (code === 'PageDown') nudgeScroll(app.bookScroll, app.bookScroll.viewH || 400);
     return true;
   }
   if (code === 'Tab' && app.screen === 'game') {
     if (!repeat) {
       app.book = true;
+      app.bookScroll.y = 0;
       app.bookPackId = app.game?.packId || app.bookPackId || 'chemistry';
     }
     input.reset();
@@ -540,6 +672,10 @@ function onKey(code, repeat) {
 
   if (app.screen === 'howto') {
     if (!repeat && (code === 'Escape' || code === 'Backspace' || CONFIRM.includes(code))) app.screen = 'menu';
+    else if (code === 'ArrowUp') nudgeScroll(app.howtoScroll, -48);
+    else if (code === 'ArrowDown') nudgeScroll(app.howtoScroll, 48);
+    else if (code === 'PageUp') nudgeScroll(app.howtoScroll, -(app.howtoScroll.viewH || 400));
+    else if (code === 'PageDown') nudgeScroll(app.howtoScroll, app.howtoScroll.viewH || 400);
     return true;
   }
 
@@ -734,7 +870,7 @@ function onKey(code, repeat) {
       s.cursor = rows[next].start + col;
       sfx.play('menu');
     } else if (CONFIRM.includes(code) || code === 'KeyE') {
-      // Enter that completes Konami is already handled above; normal lock here.
+      // Lock in the highlighted chemist.
       if (s.cursor >= roster.length) s.cursor = 0;
       lockSelect();
     }
@@ -780,7 +916,7 @@ function onKey(code, repeat) {
 window.addEventListener('keydown', (e) => {
   sfx.unlock();
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (onKey(e.code, e.repeat)) e.preventDefault();
+  if (onKey(e)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => input.keyup(e.code));
 window.addEventListener('blur', () => {
@@ -814,6 +950,57 @@ function onlineItemAt(e) {
   return app.online.rects.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
 }
 
+function canvasPoint(e) {
+  const box = canvas.getBoundingClientRect();
+  return {
+    x: ((e.clientX - box.left) / box.width) * W,
+    y: ((e.clientY - box.top) / box.height) * H,
+  };
+}
+
+function openScroll() {
+  if (app.book) return app.bookScroll;
+  if (app.screen === 'howto') return app.howtoScroll;
+  return null;
+}
+
+canvas.addEventListener('wheel', (e) => {
+  const scroll = openScroll();
+  if (!scroll || !(scroll.max > 0)) return;
+  e.preventDefault();
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 18;
+  else if (e.deltaMode === 2) dy *= scroll.viewH || 400;
+  nudgeScroll(scroll, dy);
+}, { passive: false });
+
+canvas.addEventListener('mousedown', (e) => {
+  const scroll = openScroll();
+  const bar = scroll?.bar;
+  if (!scroll || !bar) return;
+  const p = canvasPoint(e);
+  if (!barContains(bar, p.x, p.y)) return;
+  e.preventDefault();
+  scroll.hold = true;
+  if (p.y >= bar.thumbY && p.y <= bar.thumbY + bar.thumbH) {
+    scroll.drag = { y0: p.y, scroll0: scroll.y };
+  } else {
+    const dir = p.y < bar.thumbY ? -1 : 1;
+    nudgeScroll(scroll, dir * (scroll.viewH || 400) * 0.85);
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  const scroll = openScroll();
+  if (!scroll?.drag) return;
+  dragScroll(scroll, canvasPoint(e).y);
+});
+
+window.addEventListener('mouseup', () => {
+  if (app.bookScroll.drag) app.bookScroll.drag = null;
+  if (app.howtoScroll.drag) app.howtoScroll.drag = null;
+});
+
 canvas.addEventListener('mousemove', (e) => {
   if (app.book) return;
   if (app.screen === 'menu') {
@@ -829,9 +1016,15 @@ canvas.addEventListener('mousemove', (e) => {
 });
 canvas.addEventListener('click', (e) => {
   sfx.unlock();
+  const scrolling = openScroll();
+  if (scrolling?.hold) {
+    scrolling.hold = false;
+    return;
+  }
   if (app.book) {
     const n = bookPagesFor(app.packId || app.game?.packId).length;
     app.bookPage = (app.bookPage + 1) % n;
+    app.bookScroll.y = 0;
     if (app.bookPage === 0) app.book = false;
   } else if (app.screen === 'howto') app.screen = 'menu';
   else if (app.screen === 'controls') {
@@ -850,6 +1043,23 @@ canvas.addEventListener('click', (e) => {
   } else if (app.screen === 'menu') {
     const item = menuItemAt(e);
     if (item) chooseMenu(item.id);
+  } else if (app.screen === 'account') {
+    const box = canvas.getBoundingClientRect();
+    const x = ((e.clientX - box.left) / box.width) * W;
+    const y = ((e.clientY - box.top) / box.height) * H;
+    const hit = (app.account?.rects || []).find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+    if (!hit || !app.account) return;
+    if (hit.id === 'login' || hit.id === 'register') {
+      app.account.mode = hit.id;
+      app.account.focus = 'username';
+      app.account.error = null;
+      sfx.play('menu');
+    } else if (hit.id === 'submit' || hit.id === 'save' || hit.id === 'logout') {
+      app.account.focus = hit.id === 'submit' ? 'submit' : hit.id;
+      void submitAccount();
+    } else {
+      app.account.focus = hit.id;
+    }
   } else if (app.screen === 'online') {
     const item = onlineItemAt(e);
     if (item) {
@@ -883,9 +1093,11 @@ function render() {
   if (app.screen === 'menu') {
     app.menuRects = drawMenu(ctx, app.menu, BOT_LEVELS, app.time);
   } else if (app.screen === 'howto') {
-    drawHowTo(ctx);
+    drawHowTo(ctx, app.howtoScroll);
   } else if (app.screen === 'controls') {
     drawControls(ctx, app.controls);
+  } else if (app.screen === 'account') {
+    drawAccount(ctx, app.account, app.time);
   } else if (app.screen === 'online') {
     drawOnlineGate(ctx, app.online);
   } else if (app.screen === 'queue') {
@@ -899,6 +1111,7 @@ function render() {
   } else if (app.game) {
     const game = app.game;
     view.draw(ctx, game, app.time, app.humans.map((h) => h.pid));
+    drawUltSplash(ctx, game);
     drawTopBar(ctx, game, view);
     drawThermometers(ctx, game);
     for (const p of game.players) {
@@ -911,7 +1124,7 @@ function render() {
     } else if (app.paused && !app.book) drawPause(ctx);
   }
   if (app.book) {
-    drawBook(ctx, app.bookPage, app.game?.packId || app.bookPackId || 'chemistry');
+    drawBook(ctx, app.bookPage, app.game?.packId || app.bookPackId || 'chemistry', app.bookScroll);
   }
   if (sfx.muted) text(ctx, 'SOUND OFF (M)', W / 2, H - 4, { size: 10, color: '#7f8da6', align: 'center' });
 }

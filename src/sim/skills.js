@@ -2,7 +2,7 @@
 import { COLS, HALF, RECIPE_BY_ID, TRUMP_ID } from '../data.js';
 import {
   idx, colOf, rowOf, halfTiles, inField, sideOfCol, emit, damage,
-  acidify, gasify, glitchify, raiseWall, addStrike, addBolt, leapStrike,
+  acidify, gasify, glitchify, raiseWall, addStrike, addBolt, leapStrike, withFx,
 } from './world.js';
 import { modDuration } from './traits.js';
 import { EFFECTS } from './effects.js';
@@ -221,7 +221,7 @@ function sidor(game, p) {
   pot.total = 0;
   emit(game, 'react-done', { pid: p.id, pot: k, recipe: recipe.id });
   const fx = EFFECTS[recipe.id];
-  if (fx) fx(game, p, recipe);
+  if (fx) withFx(game, recipe.id, () => fx(game, p, recipe));
 }
 
 const SKILLS = {
@@ -237,7 +237,7 @@ export function castSkill(game, p) {
     return false;
   }
   const id = p.characterId || 'baseline';
-  (SKILLS[id] || baseline)(game, p);
+  withFx(game, `skill-${id}`, () => (SKILLS[id] || baseline)(game, p));
   p.skillCd = SKILL_CD;
   emit(game, 'skill', { pid: p.id, skill: id });
   return true;

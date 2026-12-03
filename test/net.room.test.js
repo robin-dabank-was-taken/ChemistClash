@@ -55,6 +55,32 @@ test('room recipe effects apply the same as local play (acid bolt damages foe)',
   assert.ok(p1.hp < 100, `foe should take acid damage, hp=${p1.hp}`);
 });
 
+test('sidor can be readied only by the admin account', async () => {
+  const room = new Room('ADMN', {
+    identify: async (token) => (token === 'adm-token'
+      ? { playerId: 'admin-id', name: 'Admin', admin: true }
+      : null),
+  });
+  const a = mockConn('a');
+  const b = mockConn('b');
+  room.onConnect(a);
+  room.onConnect(b);
+  await room.onMessage(a, { type: 'hello', name: 'Guest', playerId: 'guest' });
+  room.onMessage(a, { type: 'ready', characterId: 'sidor', name: 'Guest' });
+  const guest = room.clients.get('a');
+  assert.equal(guest.ready, false);
+  assert.equal(lastOfType(a, 'error').message, 'Sidor is only for the admin account.');
+
+  await room.onMessage(a, { type: 'hello', token: 'adm-token', name: 'Spoof', playerId: 'spoof' });
+  assert.equal(guest.admin, true);
+  assert.equal(guest.name, 'Admin');
+  assert.equal(guest.playerId, 'admin-id');
+  room.onMessage(a, { type: 'ready', characterId: 'sidor', name: 'Spoof' });
+  assert.equal(guest.ready, true);
+  assert.equal(guest.characterId, 'sidor');
+  assert.equal(guest.name, 'Admin');
+});
+
 test('matchmaker pairs two tabs that share a playerId', async () => {
   const store = {};
   const mm = new Matchmaker({

@@ -109,12 +109,12 @@ export const CHARACTERS = [
 /** Chemistry + physics casts offered on character select. */
 export const SELECTABLE_CHARACTERS = [...CHARACTERS, ...PHYSICS_CHARACTERS];
 
-/** Hidden admin unlock (Konami). Always resolvable for net sync; shown only when unlocked. */
+/** Sidor. Always resolvable for net sync; shown only while the admin account is signed in. */
 export const ADMIN_CHARACTER = {
   id: 'sidor',
   name: 'Sidor',
   title: 'Admin Override',
-  blurb: 'C: Instant Andro Nuke in active pot',
+  blurb: 'C: Instant Andro Nuke in active pot · R: DeathScythe (always ready)',
   accent: '#5ce1ff',
   hair: '#d8e0ea',
   skin: '#f0c8a8',
@@ -126,25 +126,18 @@ export const ADMIN_CHARACTER = {
   debuff: { families: [] },
 };
 
-const ADMIN_UNLOCK_KEY = 'chemistClash.adminUnlock.v1';
+let adminAccess = false;
 
+/** True while the signed-in account is the admin account. */
 export function isAdminUnlocked() {
-  try {
-    return globalThis.localStorage?.getItem(ADMIN_UNLOCK_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return adminAccess;
 }
 
-export function unlockAdmin() {
-  try {
-    globalThis.localStorage?.setItem(ADMIN_UNLOCK_KEY, '1');
-  } catch {
-    /* ignore */
-  }
+export function setAdminAccess(on) {
+  adminAccess = !!on;
 }
 
-/** Select screen roster — includes Sidor after Konami unlock. */
+/** Select screen roster — includes Sidor only for the admin account. */
 export function listSelectable() {
   return isAdminUnlocked()
     ? [...SELECTABLE_CHARACTERS, ADMIN_CHARACTER]

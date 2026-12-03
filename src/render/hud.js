@@ -137,6 +137,25 @@ export function drawPanel(ctx, p, keys, view, time, pack = null) {
         size: 11, color: '#ffb23c', baseline: 'middle',
       });
     }
+    const meter = Math.max(0, Math.min(100, p.ultMeter || 0));
+    ctx.fillStyle = '#1a2436';
+    ctx.fillRect(lx, y + 188, 70, 8);
+    ctx.fillStyle = meter >= 100 ? '#ffd24a' : '#d49bff';
+    ctx.fillRect(lx, y + 188, Math.round(70 * meter / 100), 8);
+    text(ctx, meter >= 100 ? 'ULT READY' : `ult ${Math.floor(meter)}`, lx + 76, y + 192, {
+      size: 10, color: meter >= 100 ? '#ffd24a' : DIM, baseline: 'middle',
+    });
+    if (p.rinAim != null) {
+      text(ctx, `cols ${p.rinAim + 1}-${p.rinAim + 2}`, lx, y + 206, {
+        size: 10, color: '#ffb23c', baseline: 'middle',
+      });
+    }
+    if (p.iv) {
+      const yank = p.iv.yankCd > 0 ? `C ${p.iv.yankCd.toFixed(1)}s` : 'C yank';
+      text(ctx, `IV ${Math.ceil(p.iv.t)}s · bill ${Math.round(p.iv.healed * 1.5)} · ${yank}`, lx, y + 206, {
+        size: 10, color: '#ff7d96', baseline: 'middle',
+      });
+    }
   } else {
     text(ctx, 'COMPUTER', lx, y + 176, { size: 12, color });
     text(ctx, 'Watch its pots', lx, y + 194, { size: 10, color: DIM, weight: 400 });

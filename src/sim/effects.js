@@ -469,7 +469,8 @@ export const EFFECTS = {
 
   c20h30o5(game, p) {
     addStrike(game, {
-      owner: p.id, kind: 'trump', tiles: halfTiles(foeSide(p)), delay: 1.2,
+      // Long delay: the molecule visibly free-falls onto the board before it lands.
+      owner: p.id, kind: 'trump', tiles: halfTiles(foeSide(p)), delay: 2.4,
       onTile: (_i, victim) => {
         if (victim) hitFrom(game, p, victim, modDamage(p, 'nuke', 80), 'blast');
       },

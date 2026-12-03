@@ -8,9 +8,12 @@ import { makeRng } from './rng.js';
 import { EFFECTS } from './effects.js';
 import { attachCharacter } from './traits.js';
 import {
-  TUNE, idx, inField, sideOfCol, emit, damage, reactionRate, explode, explodeGlitch, stepBolt, addBolt,
+  TUNE, idx, inField, sideOfCol, emit, damage, reactionRate, explode, explodeGlitch, stepBolt, addBolt, withFx,
 } from './world.js';
 import { castSkill } from './skills.js';
+import {
+  ALWAYS_FULL, brewLocked, castUlt, domainFire, nudgeOffBoard, onMoved, roamAll, stepUlts, yerinSkill, noteSwarmBolt,
+} from './ults.js';
 
 const HOTBAR_SIZE = 5;
 const MAX_EVENTS = 4000;
@@ -35,8 +38,10 @@ function makePlayer(game, id, name, characterId) {
     activePot: 0,
     shield: 0, shieldT: 0, haste: 0, giddy: 0, chill: 0, frozen: 0, stun: 0,
     skillCd: 0, healAmp: 0, lifeSteal: 0, healCut: 0, boltCd: 0,
+    ultMeter: 0, ultCd: 0, sinceHit: 0, regenAcc: 0,
   };
   attachCharacter(p, characterId || DEFAULT_CHARACTER_ID);
+  if (ALWAYS_FULL.has(p.characterId)) p.ultMeter = 100;
   for (let i = 0; i < HOTBAR_SIZE; i++) p.hotbar.push({ el: drawAtom(game, p) });
   return p;
 }
@@ -64,6 +69,10 @@ export function createGame({
     strikes: [],
     fuses: [],
     dashes: [], // timed skill leaps (e.g. Kuro return)
+    domain: null,
+    ultSplash: null,
+    ultBeams: null,
+    scythe: null,
     events: [], // drained by whoever is presenting the match
   };
   game.players.push(
@@ -76,6 +85,7 @@ export function createGame({
 // ---------------------------------------------------------------- actions
 
 function tryMove(game, p, dx, dy) {
+  if (p.offBoard) return nudgeOffBoard(game, p, dx, dy) || false;
   if (p.frozen > 0 || p.stun > 0 || p.moveCd > 0) return false;
   if (p.giddy > 0) {
     dx = -dx;
@@ -83,12 +93,17 @@ function tryMove(game, p, dx, dy) {
   }
   const c = p.col + dx;
   const r = p.row + dy;
-  if (!inField(c, r) || sideOfCol(c) !== p.side) return false;
+  const roam = roamAll(game, p);
+  if (!inField(c, r) || (!roam && sideOfCol(c) !== p.side)) return false;
   if (game.tiles[idx(c, r)].wall) return false;
+  const taxed = game.domain?.kind === 'sora' && p.id === game.domain.victim && game.domain.moveCredit <= 0;
   p.col = c;
   p.row = r;
   p.moveCd = TUNE.moveCd * (p.chill > 0 ? TUNE.chillMove : 1) * (p.haste > 0 ? TUNE.hasteMove : 1);
   emit(game, 'move', { pid: p.id });
+  if (taxed) damage(game, p, 6, 'base', { noUltCharge: true });
+  else if (game.domain?.kind === 'sora' && p.id === game.domain.victim) game.domain.moveCredit -= 1;
+  onMoved(game, p, dx, dy);
   return true;
 }
 
@@ -128,7 +143,7 @@ function finishPot(game, p, k) {
   if (recipe) {
     emit(game, 'react-done', { pid: p.id, pot: k, recipe: recipe.id });
     const fx = game.pack.effects[recipe.id] || EFFECTS[recipe.id];
-    if (fx) fx(game, p, recipe);
+    if (fx) withFx(game, recipe.id, () => fx(game, p, recipe));
   } else {
     emit(game, 'fizzle', { pid: p.id, pot: k });
   }
@@ -158,7 +173,12 @@ export function act(game, pid, action) {
   if (p.hp <= 0) return false;
   if (action.type === 'move') return tryMove(game, p, action.dx, action.dy);
   if (p.stun > 0) {
-    // Knocked out: hands off the bench until it wears off.
+    emit(game, 'deny', { pid });
+    return false;
+  }
+  const ultHands = game.domain?.caster === p.id || (p.crosslink && !p.crosslink.stamped) || p.iv;
+  if (action.type === 'run' && ultHands) return domainFire(game, p);
+  if (brewLocked(game, p) && (action.type === 'slot' || action.type === 'run' || action.type === 'clear')) {
     emit(game, 'deny', { pid });
     return false;
   }
@@ -181,7 +201,13 @@ export function act(game, pid, action) {
     case 'clear':
       return clearPot(game, p);
     case 'skill':
+      if (p.granite?.t > 0) return yerinSkill(game, p);
+      if (game.domain?.caster === p.id) return domainFire(game, p);
+      if (p.crosslink && !p.crosslink.stamped) return domainFire(game, p);
+      if (p.iv) return domainFire(game, p);
       return castSkill(game, p);
+    case 'ult':
+      return castUlt(game, p);
     case 'shuffle':
       return shuffleHotbar(game, p);
     case 'bolt':
@@ -202,7 +228,21 @@ function fireBolt(game, p) {
     emit(game, 'deny', { pid: p.id });
     return false;
   }
-  addBolt(game, p, { kind: 'spark', dmg: 2, speed: 18 });
+  if (game.domain?.kind === 'kuro') {
+    emit(game, 'deny', { pid: p.id });
+    return false;
+  }
+  if (p.shadowSwarm) {
+    addBolt(game, p, {
+      kind: 'swarm', dmg: 0, speed: 18,
+      onHit: (_i, victim) => noteSwarmBolt(game, p.id, victim),
+    });
+    p.boltCd = 0.45;
+    p.shadowSwarm.boltsFired += 1;
+    emit(game, 'skill', { pid: p.id, skill: 'swarm-bolt' });
+    return true;
+  }
+  withFx(game, 'poke', () => addBolt(game, p, { kind: 'spark', dmg: 2, speed: 18 }));
   p.boltCd = 0.45;
   emit(game, 'skill', { pid: p.id, skill: 'bolt' });
   return true;
@@ -218,6 +258,16 @@ function stepPlayer(game, p, dt) {
   p.hazardCd = tick(p.hazardCd, dt);
   p.skillCd = tick(p.skillCd || 0, dt);
   p.boltCd = tick(p.boltCd || 0, dt);
+  p.ultCd = tick(p.ultCd || 0, dt);
+  p.sinceHit = (p.sinceHit || 0) + dt;
+  if (p.hp > 0 && p.hp < TUNE.maxHp && p.sinceHit >= 5) {
+    p.regenAcc = (p.regenAcc || 0) + dt;
+    if (p.regenAcc >= 2) {
+      p.regenAcc -= 2;
+      p.hp = Math.min(TUNE.maxHp, p.hp + 1);
+      emit(game, 'heal', { pid: p.id, amount: 1, regen: true });
+    }
+  }
   p.haste = tick(p.haste, dt);
   p.giddy = tick(p.giddy, dt);
   p.chill = tick(p.chill, dt);
@@ -229,6 +279,8 @@ function stepPlayer(game, p, dt) {
     if (p.shieldT === 0) p.shield = 0;
   }
 
+  // Domains shut all chemistry down; pots already reacting hold until it ends.
+  if (game.domain) return;
   const rate = reactionRate(game, p);
   for (let k = 0; k < p.pots.length; k++) {
     const pot = p.pots[k];
@@ -240,6 +292,7 @@ function stepPlayer(game, p, dt) {
 }
 
 function stepHazards(game, p) {
+  if (p.offBoard || p.hp <= 0) return;
   const tile = game.tiles[idx(p.col, p.row)];
   if (tile.surf === 'frost') p.chill = Math.max(p.chill, 1);
   const gases = game.pack?.gases || GASES;
@@ -257,10 +310,11 @@ function stepHazards(game, p) {
     exposed = true;
   }
   if (tile.surf === 'acid') {
-    damage(game, p, TUNE.acidDmg, 'acid');
+    const acid = game.domain?.kind === 'akari' ? 2 : TUNE.acidDmg;
+    damage(game, p, acid, 'acid');
     exposed = true;
   }
-  if (gas && gas.dmg) {
+  if (gas && gas.dmg && !(game.domain?.kind === 'kuro' && tile.gas.kind === 'miasma')) {
     damage(game, p, gas.dmg, 'gas');
     exposed = true;
   }
@@ -296,7 +350,7 @@ export function step(game, dt) {
   if (landed.length) {
     game.strikes = game.strikes.filter((s) => s.t < s.delay);
     for (const s of landed) {
-      emit(game, 'strike', { owner: s.owner, kind: s.kind, gas: s.gas, tiles: s.tiles });
+      emit(game, 'strike', { owner: s.owner, kind: s.kind, gas: s.gas, tiles: s.tiles, fx: s.fx });
       // Where the victim stands is fixed before any tile resolves, so an effect
       // that moves them (knockback) cannot push them into a second hit.
       const foe = game.players[1 - s.owner];
@@ -355,6 +409,7 @@ export function step(game, dt) {
   }
 
   for (const p of game.players) stepHazards(game, p);
+  stepUlts(game, dt);
 
   const down = game.players.filter((p) => p.hp <= 0);
   if (down.length) {

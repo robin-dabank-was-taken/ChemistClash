@@ -63,7 +63,12 @@ export function emit(game, type, data) {
 // ---------------------------------------------------------------- players
 
 export function damage(game, p, amount, kind = 'hit', opts = {}) {
-  if (p.hp <= 0 || amount <= 0) return 0;
+  if (p.hp <= 0 || amount <= 0 || p.offBoard) return 0;
+  if (opts.from != null && !opts.noDouble) {
+    const atk = game.players[opts.from];
+    if (atk?.granite?.t > 0) amount *= 2;
+  }
+  if (p.crosslink?.cut) amount = Math.max(1, Math.round(amount * 0.6));
   let left = amount;
   if (p.shield > 0) {
     const absorbed = Math.min(p.shield, left);
@@ -78,7 +83,27 @@ export function damage(game, p, amount, kind = 'hit', opts = {}) {
   if (left <= 0) return 0;
   p.hp = Math.max(0, p.hp - left);
   p.hurtT = 0.25;
+  p.sinceHit = 0;
+  p.regenAcc = 0;
+  if (p.granite?.channelT > 0) p.granite.channelT = -1;
   emit(game, 'damage', { pid: p.id, amount: left, kind });
+  if (p.iv && left > 0) {
+    const foe = game.players[p.iv.foe];
+    if (foe) foe.healCut = Math.max(foe.healCut || 0, 2);
+  }
+  if (opts.from != null && !opts.noUltCharge) {
+    const atk = game.players[opts.from];
+    if (atk && atk.hp > 0) atk.ultMeter = Math.min(100, (atk.ultMeter || 0) + left * 1.2);
+  }
+  for (const other of game.players) {
+    if (other.iv && other.iv.foe === p.id && other.id !== p.id && left > 0) {
+      const gain = Math.min(8, Math.round(left * 0.5));
+      if (gain > 0) {
+        other.iv.healed = (other.iv.healed || 0) + gain;
+        heal(game, other, gain, { allowLocked: true });
+      }
+    }
+  }
   if (opts.from != null && !opts.skipLifeSteal) {
     const attacker = game.players[opts.from];
     if (attacker && attacker.lifeSteal > 0) {
@@ -97,7 +122,8 @@ export function shieldUp(game, p, amount, dur) {
   emit(game, 'status', { pid: p.id, status: 'shield' });
 }
 
-export function heal(game, p, amount) {
+export function heal(game, p, amount, opts = {}) {
+  if (p.granite?.t > 0 && !opts.allowLocked) return 0;
   let amt = amount;
   if (p.healAmp && p.healAmp > 1) {
     amt = Math.round(amount * p.healAmp);
@@ -107,6 +133,7 @@ export function heal(game, p, amount) {
   const before = p.hp;
   p.hp = Math.min(TUNE.maxHp, p.hp + amt);
   emit(game, 'heal', { pid: p.id, amount: p.hp - before });
+  return p.hp - before;
 }
 
 export function knockback(game, p) {
@@ -131,7 +158,9 @@ export function labHeat(game, side) {
 
 export function reactionRate(game, p) {
   const base = Math.min(TUNE.rateMax, Math.max(TUNE.rateMin, 1 + TUNE.heatStep * labHeat(game, p.side)));
-  return p.haste > 0 ? base * TUNE.hasteRate : base;
+  let rate = p.haste > 0 ? base * TUNE.hasteRate : base;
+  if (p.granite?.t > 0) rate /= 0.7;
+  return rate;
 }
 
 // ---------------------------------------------------------------- walls
@@ -141,7 +170,7 @@ export function raiseWall(game, i, dur) {
   if (occupant(game, i)) return false; // never wall someone into place
   const tile = game.tiles[i];
   tile.wall = { t: tile.wall ? Math.max(tile.wall.t, dur) : dur };
-  emit(game, 'wall', { i });
+  emit(game, 'wall', { i, fx: game.fxTag || null });
   return true;
 }
 
@@ -231,7 +260,7 @@ export function glitchify(game, i, kind, dur) {
   tile.gas = null;
   const table = game.pack?.glitches || {};
   if (tile.surf === 'fire' && table[kind]?.unstable) explodeGlitch(game, i);
-  emit(game, 'glitch', { i, kind });
+  emit(game, 'glitch', { i, kind, fx: game.fxTag || null });
 }
 
 export function clearGlitches(game, side) {
@@ -280,8 +309,21 @@ export function explodeGlitch(game, i) {
 // A telegraphed area effect: `tiles` are marked for `delay` seconds, then
 // `onTile(i, victim)` runs for each one (victim = the non-owner standing there).
 export function addStrike(game, { owner, kind, tiles, delay, onTile, gas = null }) {
-  game.strikes.push({ owner, kind, tiles, delay, onTile, gas, t: 0 });
-  emit(game, 'telegraph', { owner, kind, tiles });
+  const fx = game.fxTag || kind;
+  game.strikes.push({ owner, kind, tiles, delay, onTile, gas, fx, t: 0 });
+  emit(game, 'telegraph', { owner, kind, tiles, fx, delay });
+}
+
+// `game.fxTag` names what is casting (recipe id, `skill-<char>`, `ult-<char>`) so
+// strikes, bolts and leaps made inside `fn` can be drawn with their own effects.
+export function withFx(game, tag, fn) {
+  const prev = game.fxTag;
+  game.fxTag = tag;
+  try {
+    return fn();
+  } finally {
+    game.fxTag = prev;
+  }
 }
 
 // A projectile that flies toward the other side. Optional `dy` steps the row
@@ -289,13 +331,14 @@ export function addStrike(game, { owner, kind, tiles, delay, onTile, gas = null 
 export function addBolt(game, p, {
   kind, dmg, speed, ignites = false, onHit = null, onEnd = null, dy = 0, pierce = false, shape = null,
 }) {
+  const fx = game.fxTag || kind;
   game.bolts.push({
-    owner: p.id, kind, dmg, speed, ignites, onHit, onEnd, dy, pierce, shape,
+    owner: p.id, kind, dmg, speed, ignites, onHit, onEnd, dy, pierce, shape, fx,
     hit: {},
     originCol: p.col, originRow: p.row,
     row: p.row, x: p.col, dir: p.side === 0 ? 1 : -1, age: 0, dead: false,
   });
-  emit(game, 'bolt', { owner: p.id, kind });
+  emit(game, 'bolt', { owner: p.id, kind, fx });
 }
 
 export function stepBolt(game, b, dt) {
@@ -323,7 +366,7 @@ export function stepBolt(game, b, dt) {
     const i = idx(c, b.row);
     if (b.ignites && isFlammable(game.tiles[i], game)) explode(game, i);
     if (game.tiles[i].wall) {
-      emit(game, 'bolt-hit', { i, kind: b.kind });
+      emit(game, 'bolt-hit', { i, kind: b.kind, fx: b.fx });
       if (b.onEnd) b.onEnd(i);
       else {
         breakWall(game, i);
@@ -335,8 +378,12 @@ export function stepBolt(game, b, dt) {
     const victim = occupant(game, i);
     const already = victim && b.hit && b.hit[victim.id];
     if (victim && victim.id !== b.owner && !already) {
-      emit(game, 'bolt-hit', { i, kind: b.kind });
-      damage(game, victim, b.dmg, b.kind, { from: b.owner, skipLifeSteal: !!b.skipLifeSteal });
+      emit(game, 'bolt-hit', { i, kind: b.kind, fx: b.fx });
+      damage(game, victim, b.dmg, b.kind, {
+        from: b.owner,
+        skipLifeSteal: !!b.skipLifeSteal,
+        noUltCharge: !!b.noUltCharge || !!b.noUlt || b.dmg <= 0,
+      });
       if (b.hit) b.hit[victim.id] = true;
       if (b.onHit) b.onHit(i, victim);
       if (!b.pierce) {
@@ -387,6 +434,7 @@ export function leapStrike(game, p, { col, row = p.row, returnT = 0.28, onLand =
   p.col = landC;
   p.row = landR;
   emit(game, 'move', { pid: p.id });
+  emit(game, 'leap', { pid: p.id, fx: game.fxTag || 'leap', fromC: startC, fromR: startR, i: idx(landC, landR) });
   if (onLand) onLand(idx(landC, landR));
   if (!game.dashes) game.dashes = [];
   game.dashes.push({ pid: p.id, startC, startR, t: returnT });

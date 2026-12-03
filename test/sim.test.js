@@ -234,7 +234,7 @@ test('andrographolide is the trump card: 55 atoms, 5 seconds, the whole enemy si
     run(game, 0.2);
     assert.equal(game.strikes[0].tiles.length, 16);
     assert.ok(game.strikes[0].tiles.every((i) => i % COLS >= HALF), 'only the enemy half');
-    run(game, 1.3);
+    run(game, 2.5);
     assert.equal(foe.hp, TUNE.maxHp - 80, `no escape at ${col},${row}`);
   }
 });
@@ -247,7 +247,7 @@ test('admin Sidor skill instantly brews Andro Nuke in the active pot', () => {
   assert.ok(act(game, 0, { type: 'skill' }));
   assert.ok(game.events.some((e) => e.type === 'react-done' && e.recipe === TRUMP_ID));
   assert.equal(game.players[0].pots[0].state, 'idle');
-  run(game, 1.5);
+  run(game, 2.6);
   assert.equal(foe.hp, TUNE.maxHp - 80);
 });
 
@@ -269,6 +269,8 @@ test('shields replace weaker shields instead of stacking, and heals top health u
 
   p.shield = 0;
   p.hp = 10;
+  p.sinceHit = 0;
+  p.regenAcc = 0;
   cast('c2h6o');
   assert.equal(p.hp, 28);
   cast('h2o2');
@@ -551,6 +553,52 @@ test('flammable gases deal no tick damage', () => {
   const hp = p.hp;
   run(game, 2);
   assert.equal(p.hp, hp);
+});
+
+test('bots cast the current skills, line up aimed ults, and step off diagonal bolts', () => {
+  const wave = createGame({ seed: 3, characters: ['akari', 'baseline'] });
+  step(wave, TUNE.countdown + DT);
+  wave.players[0].row = wave.players[1].row = 1;
+  const akari = createBot(0, 'hard', 1);
+  for (let n = 0; n < 50; n++) {
+    botStep(wave, akari, DT);
+    step(wave, DT);
+  }
+  assert.ok(wave.bolts.some((b) => b.owner === 0 && b.shape === 'wave' && b.pierce), 'akari bot fires the acid wave');
+
+  const leap = createGame({ seed: 4, characters: ['sora', 'baseline'] });
+  step(leap, TUNE.countdown + DT);
+  const sora = leap.players[0];
+  const foe = leap.players[1];
+  Object.assign(sora, { col: 0, row: 0, ultMeter: 100, ultCd: 0 });
+  Object.assign(foe, { col: 7, row: 3 });
+  const soraBot = createBot(0, 'hard', 2);
+  for (let n = 0; n < 30; n++) {
+    botStep(leap, soraBot, DT);
+    step(leap, DT);
+  }
+  assert.equal(leap.domain, null, 'sora holds the leap until it would land');
+  Object.assign(sora, { col: 3, row: 3 });
+  for (let n = 0; n < 40; n++) {
+    botStep(leap, soraBot, DT);
+    step(leap, DT);
+  }
+  assert.equal(leap.domain?.kind, 'sora');
+
+  const dodge = createGame({ seed: 5, characters: ['baseline', 'baseline'] });
+  step(dodge, TUNE.countdown + DT);
+  const victim = dodge.players[0];
+  Object.assign(victim, { col: 1, row: 1 });
+  dodge.bolts.push({
+    owner: 1, kind: 'spark', dmg: 8, speed: 0.05, ignites: false, dy: 1, pierce: false, shape: null,
+    hit: {}, originCol: 5, originRow: 1, row: 1, x: 5, dir: -1, age: 0, dead: false,
+  });
+  const dodger = createBot(0, 'hard', 4);
+  for (let n = 0; n < 90; n++) {
+    botStep(dodge, dodger, DT);
+    step(dodge, DT);
+  }
+  assert.ok(victim.col !== 1 || victim.row !== 1, 'bot leaves a tile a diagonal bolt will cross');
 });
 
 test('bots play full matches to a result without breaking any invariant', () => {

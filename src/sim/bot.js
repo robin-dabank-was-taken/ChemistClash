@@ -1,9 +1,10 @@
 // The computer opponent. It plays through the same act() calls a human does and
 // only sees what a human could see, with reaction delays set by difficulty.
-import { ROWS, HALF, GASES, RECIPES, TRUMP_ID, countAtoms, findRecipe, missingFor } from '../data.js';
+import { COLS, ROWS, HALF, GASES, RECIPES, TRUMP_ID, countAtoms, findRecipe, missingFor } from '../data.js';
 import { familyOf } from '../families.js';
 import { makeRng } from './rng.js';
 import { act } from './game.js';
+import { brewLocked, inGraniteBeam, roamAll } from './ults.js';
 import { TUNE, idx, inField, sideOfCol, halfTiles } from './world.js';
 
 function packAPI(game) {
@@ -70,6 +71,11 @@ const SCARCITY = { H: 0.3, C: 0.4, O: 0.6, N: 0.8, Cl: 1.1, S: 1.4, P: 1.4 };
 const PROJECTS = RECIPES.filter((r) => r.atoms >= 10);
 const QUICK = 0; // pot used for fast recipes
 const SLOW = 1; // pot that may hold a project
+
+// Skills whose bolt or wave only hits the caster's row.
+const ROW_SKILLS = new Set(['akari', 'rin', 'yui', 'hana', 'junseo', 'yerin', 'doyun', 'sua', 'baseline']);
+const AMP_SKILLS = new Set(['hana', 'sua']);
+const WALL_SKILLS = new Set(['yui', 'yerin']);
 
 const sum = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
 
@@ -272,9 +278,171 @@ function shouldFire(bot, p, s, r, k) {
   return aligned(p, s.foe, r) || waited > bot.level.hold;
 }
 
+// Where a leap actually puts the caster on the enemy half.
+function foeCell(p, col, row) {
+  const lo = (1 - p.side) * HALF;
+  return {
+    c: Math.max(lo, Math.min(lo + HALF - 1, col)),
+    r: Math.max(0, Math.min(ROWS - 1, row)),
+  };
+}
+
+function ownCell(p, col) {
+  const lo = p.side * HALF;
+  return Math.max(lo, Math.min(lo + HALF - 1, col));
+}
+
+// Kuro / Hajun: mist in front of a 4-tile leap. True when that mist covers the foe.
+function mistCovers(p, foe, col = p.col, row = p.row) {
+  const dir = p.side === 0 ? 1 : -1;
+  let landC = col + dir * 4;
+  if (!inField(landC, row)) landC = dir > 0 ? COLS - 1 : 0;
+  if (sideOfCol(landC) === p.side) {
+    landC = p.side === 0 ? Math.min(COLS - 1, HALF + 2) : Math.max(0, HALF - 3);
+  }
+  const land = foeCell(p, landC, row);
+  for (let depth = 1; depth <= 2; depth++) {
+    const c = land.c + dir * depth;
+    for (let dr = -1; dr <= 1; dr++) {
+      if (foe.col === c && foe.row === land.r + dr && inField(c, land.r + dr)) return true;
+    }
+  }
+  return false;
+}
+
+function mistStand(p, foe) {
+  const lo = p.side * HALF;
+  let best = null;
+  let bestD = Infinity;
+  for (let c = lo; c < lo + HALF; c++) {
+    for (let r = 0; r < ROWS; r++) {
+      if (!mistCovers(p, foe, c, r)) continue;
+      const dist = Math.abs(c - p.col) + Math.abs(r - p.row);
+      if (dist < bestD) {
+        bestD = dist;
+        best = { c, r };
+      }
+    }
+  }
+  return best;
+}
+
+function skillRouted(game, p) {
+  return (p.granite?.t > 0)
+    || game.domain?.caster === p.id
+    || (p.crosslink && !p.crosslink.stamped)
+    || !!p.iv;
+}
+
+function skillConnects(p, s) {
+  if ((p.skillCd || 0) > 0) return false;
+  const id = p.characterId || 'baseline';
+  const foe = s.foe;
+  if (id === 'sidor' || id === 'sora') return true;
+  if (id === 'minjae') {
+    const land = foeCell(p, p.col + (p.side === 0 ? HALF : -HALF), p.row);
+    return foe.col === land.c && foe.row === land.r;
+  }
+  if (id === 'kuro' || id === 'hajun') return mistCovers(p, foe);
+  if (ROW_SKILLS.has(id) && p.row === foe.row) return true;
+  if (AMP_SKILLS.has(id) && p.hp <= TUNE.maxHp - 20) return true;
+  if (WALL_SKILLS.has(id) && s.foeTrump) return true;
+  return false;
+}
+
+function ultReady(game, p) {
+  return (p.ultMeter || 0) >= 100 && (p.ultCd || 0) <= 0 && !game.domain && !game.scythe && !p.shadowSwarm;
+}
+
+function ultLinedUp(game, p, foe) {
+  if ((p.characterId || 'baseline') !== 'sora') return true;
+  const dir = p.side === 0 ? 1 : -1;
+  const land = foeCell(p, p.col + dir * 4, p.row);
+  return foe.hp > 0 && foe.col === land.c && foe.row === land.r && !game.tiles[idx(land.c, land.r)].wall;
+}
+
+function domainLinedUp(game, p, foe) {
+  const d = game.domain;
+  if (!d || d.caster !== p.id) return false;
+  if (d.kind === 'sora') return d.aimC === foe.col && d.aimR === foe.row;
+  if (d.kind === 'akari') return !d.pour && Math.abs(d.aimC - foe.col) + Math.abs(d.aimR - foe.row) <= 1;
+  // Lock late, once the two columns actually cover the foe, so they cannot stroll off the furnace.
+  if (d.kind === 'rin') {
+    if (d.locked || d.t > 6) return false;
+    return foe.col === d.lock || foe.col === d.lock + 1;
+  }
+  return false;
+}
+
+function shouldStamp(game, p, foe) {
+  const dest = foe.side === 0 ? HALF - 1 : HALF;
+  if (foe.col === dest) return true;
+  for (const tile of game.tiles) {
+    if (tile.wall?.cross === p.id && tile.wall.t < 1.5) return true;
+  }
+  return false;
+}
+
+// Ult, domain, and skill buttons. True when this think was spent on them.
+function useKit(game, bot, p, s, go) {
+  const foe = s.foe;
+  if (p.shadowSwarm && (p.boltCd || 0) <= 0 && p.row === foe.row) {
+    go({ type: 'bolt' });
+    return true;
+  }
+  if (game.domain?.caster === p.id) {
+    if (domainLinedUp(game, p, foe)) go({ type: 'skill' });
+    return true;
+  }
+  if (p.crosslink && !p.crosslink.stamped && shouldStamp(game, p, foe)) {
+    go({ type: 'skill' });
+    return true;
+  }
+  if (p.iv && (p.iv.yankCd || 0) <= 0) {
+    go({ type: 'skill' });
+    return true;
+  }
+  if (ultReady(game, p) && ultLinedUp(game, p, foe)) {
+    go({ type: 'ult' });
+    return true;
+  }
+  if (p.granite?.t > 0 && (p.granite.channelT || 0) <= 0 && p.hp <= TUNE.maxHp - 25 && danger(game, bot, p, p.col, p.row) < 6) {
+    go({ type: 'skill' });
+    return true;
+  }
+  return false;
+}
+
+function handsFull(game, p) {
+  return p.offBoard || brewLocked(game, p) || (p.granite?.channelT > 0);
+}
+
+// Stand where the next skill or ultimate actually connects.
+function dutySpot(game, p) {
+  const foe = game.players[1 - p.id];
+  const d = game.domain;
+  const dir = p.side === 0 ? 1 : -1;
+  if (p.shadowSwarm) return { c: p.col, r: foe.row };
+  if (d?.caster === p.id) {
+    if (d.kind === 'kuro') return { c: foe.col, r: foe.row };
+  }
+  if (ultReady(game, p) && p.characterId === 'sora') {
+    return { c: ownCell(p, foe.col - dir * 4), r: foe.row };
+  }
+  if ((p.skillCd || 0) <= 0 && !skillRouted(game, p)) {
+    const id = p.characterId || 'baseline';
+    if (ROW_SKILLS.has(id)) return { c: p.col, r: foe.row };
+    if (id === 'minjae') return { c: ownCell(p, foe.col - dir * HALF), r: foe.row };
+    if (id === 'kuro' || id === 'hajun') return mistStand(p, foe);
+  }
+  return null;
+}
+
 function think(game, bot, p, period) {
   const s = situation(game, p);
   const go = (action) => void act(game, bot.pid, action);
+  if (useKit(game, bot, p, s, go)) return;
+  if (handsFull(game, p)) return;
   // While a project is cooking up, the quick pot gets first pick of every atom.
   const order = bot.project ? [QUICK, SLOW] : [p.activePot, 1 - p.activePot];
 
@@ -314,6 +482,9 @@ function think(game, bot, p, period) {
     return go({ type: 'run' });
   }
 
+  // A connecting skill is one button every few seconds, so it does not stall the pots.
+  if (!skillRouted(game, p) && skillConnects(p, s)) return go({ type: 'skill' });
+
   // 2. Make sure every idle pot is working towards something reachable.
   for (const k of [QUICK, SLOW]) {
     const pot = p.pots[k];
@@ -340,8 +511,14 @@ function think(game, bot, p, period) {
   }
 
   // 4. Nothing in the hotbar helps, and it will not change until something is
-  // thrown. Retarget a quick pot at what we do hold, or throw the hotbar away.
+  // thrown. Poke with the basic bolt while waiting, then retarget or dump.
   bot.stuck += period;
+  if ((p.boltCd || 0) <= 0 && p.row === s.foe.row && game.domain?.kind !== 'kuro') {
+    return go({ type: 'bolt' });
+  }
+  if (p.granite?.t > 0 && (p.granite.channelT || 0) <= 0 && danger(game, bot, p, p.col, p.row) < 6) {
+    return go({ type: 'skill' });
+  }
   if (bot.stuck < bot.level.patience) return;
   bot.stuck = 0;
   const spare = [QUICK, SLOW].filter((k) => p.pots[k].state === 'idle' && !finished(bot, p, k) && !(k === SLOW && bot.project));
@@ -369,26 +546,75 @@ function spots(bot, attack, age, scale = 1) {
   return !s.blind && age >= s.at * scale;
 }
 
+// True when this bolt will pass through (c, r), including diagonal steps and edge bounces.
+function boltThreatens(game, b, c, r) {
+  if (!b || b.dead) return false;
+  let row = b.row;
+  let dy = b.dy || 0;
+  let col = b.dir > 0 ? Math.floor(b.x) + 1 : Math.ceil(b.x) - 1;
+  for (let n = 0; n < COLS + ROWS; n++) {
+    if (col < 0 || col >= COLS) return false;
+    if (dy) {
+      let next = row + dy;
+      if (next < 0 || next >= ROWS) {
+        dy = -dy;
+        next = row + dy;
+      }
+      row = Math.max(0, Math.min(ROWS - 1, next));
+    }
+    if (col === c && row === r) return true;
+    if (game.tiles[idx(col, row)].wall) return false;
+    if (b.dir > 0 ? col > c : col < c) return false;
+    col += b.dir;
+  }
+  return false;
+}
+
 function danger(game, bot, p, c, r) {
   const i = idx(c, r);
   const tile = game.tiles[i];
   let d = 0;
   if (tile.surf === 'fire') d += 6;
-  else if (tile.surf === 'acid') d += 5;
+  else if (tile.surf === 'acid') d += game.domain?.finale ? 13 : 5;
   else if (tile.surf === 'frost') d += 1.5;
   else if (tile.surf === 'wet') d += 0.4;
   if (tile.gas) {
-    const gas = GASES[tile.gas.kind];
-    if (gas.dmg) d += 5;
-    if (gas.flammable) d += 3;
-    if (gas.giddy) d += 3.5;
+    const gas = (game.pack?.gases || GASES)[tile.gas.kind];
+    const kuroMist = game.domain?.kind === 'kuro' && game.domain.victim === p.id && tile.gas.kind === 'miasma';
+    if (kuroMist) d += 9;
+    else if (gas?.dmg) d += 5;
+    if (gas?.flammable) d += 3;
+    if (gas?.giddy) d += 3.5;
+  }
+  if (tile.glitch) {
+    const g = game.pack?.glitches?.[tile.glitch.kind];
+    if (g?.dmg) d += 5;
+    if (g?.giddy) d += 3.5;
+    if (g?.unstable) d += 4;
   }
   for (const s of game.strikes) {
     if (s.owner !== p.id && s.tiles.includes(i) && spots(bot, s, s.t)) d += 12;
   }
   for (const b of game.bolts) {
-    if (b.owner === p.id || b.row !== r || !spots(bot, b, b.age, 0.5)) continue;
-    if (b.dir > 0 ? b.x <= c : b.x >= c) d += 8;
+    if (b.owner === p.id || !spots(bot, b, b.age, 0.5)) continue;
+    if (boltThreatens(game, b, c, r)) d += b.shape === 'wave' ? 9 : 8;
+  }
+  const dmn = game.domain;
+  if (dmn && dmn.caster !== p.id && dmn.kind === 'sora' && dmn.highlight?.includes(i)) {
+    const mark = dmn.ripple || dmn;
+    if (spots(bot, mark, dmn.ripple ? dmn.ripple.t : 0.2)) d += 11;
+  }
+  if (dmn && dmn.caster !== p.id && dmn.kind === 'akari') {
+    for (const mark of [...(dmn.tides || []), dmn.pour].filter(Boolean)) {
+      if (mark.tiles.includes(i) && spots(bot, mark, mark.dur - mark.t)) d += 11;
+    }
+  }
+  // Her final arrow is not telegraphed. The bot does not get to step off those columns.
+  for (const pl of game.players) {
+    if (pl.id === p.id) continue;
+    const wind = pl.crosslink?.wind;
+    if (wind && wind.t > 0 && (c === wind.col || r === wind.row)) d += 11;
+    if (pl.graniteBeam && inGraniteBeam(pl.graniteBeam, r)) d += 14;
   }
   return d;
 }
@@ -413,14 +639,36 @@ function aimSpot(game, bot, p) {
 }
 
 function moveThink(game, bot, p) {
-  if (p.frozen > 0 || p.stun > 0) return;
-  const ok = (c, r) => inField(c, r) && sideOfCol(c) === p.side && !game.tiles[idx(c, r)].wall;
+  if ((game.dashes || []).some((d) => d.pid === p.id)) return;
+  // Rin aims the furnace from off the board. Left and right slide the locked columns.
+  if (p.offBoard && game.domain?.kind === 'rin' && game.domain.caster === p.id && !game.domain.locked) {
+    const foe = game.players[1 - p.id];
+    const lock = game.domain.lock;
+    if (foe.col === lock || foe.col === lock + 1) return;
+    const dx = foe.col < lock ? -1 : 1;
+    act(game, bot.pid, { type: 'move', dx, dy: 0 });
+    return;
+  }
+  // Sora and Akari aim from off the board too: walk the aim tile onto the foe.
+  const aimed = game.domain?.kind === 'sora' || game.domain?.kind === 'akari';
+  if (p.offBoard && aimed && game.domain.caster === p.id) {
+    const foe = game.players[1 - p.id];
+    const dx = Math.sign(foe.col - game.domain.aimC);
+    const dy = Math.sign(foe.row - game.domain.aimR);
+    if (dx || dy) act(game, bot.pid, { type: 'move', dx, dy });
+    return;
+  }
+  if (p.offBoard || p.frozen > 0 || p.stun > 0) return;
+  const roam = roamAll(game, p);
+  const ok = (c, r) => inField(c, r) && !game.tiles[idx(c, r)].wall && (roam || sideOfCol(c) === p.side);
   if (bot.wanderT <= 0 || !bot.wander) {
     bot.wander = { c: p.side * HALF + bot.rng.int(HALF), r: bot.rng.int(ROWS) };
     bot.wanderT = 1 + bot.rng.next() * 2;
   }
-  const aim = aimSpot(game, bot, p);
+  const aim = dutySpot(game, p) || aimSpot(game, bot, p);
   const dist = (spot, c, r) => Math.abs(spot.c - c) + Math.abs(spot.r - r);
+  const leash = game.players[1 - p.id].iv;
+  const taxed = game.domain?.kind === 'sora' && game.domain.victim === p.id && game.domain.moveCredit <= 0;
 
   let best = STEPS[0];
   let bestScore = -Infinity;
@@ -435,6 +683,11 @@ function moveThink(game, bot, p) {
     let score = -danger(game, bot, p, c, r) - 0.45 * escape;
     if (aim) score -= 0.8 * dist(aim, c, r);
     else score -= 0.12 * dist(bot.wander, c, r);
+    if (leash && leash.foe === p.id) {
+      const away = Math.max(Math.abs(c - leash.anchorC), Math.abs(r - leash.anchorR));
+      if (away > 1) score -= 6;
+    }
+    if (taxed && step !== STEPS[0]) score -= 7;
     if (step !== STEPS[0]) score -= 0.05;
     score += bot.rng.next() * 0.04;
     if (score > bestScore) {

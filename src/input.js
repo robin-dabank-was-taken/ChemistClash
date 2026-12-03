@@ -19,11 +19,12 @@ export const KEYS_P1 = {
   slots: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'],
   toggle: ['KeyQ'], run: ['KeyE'], clear: ['KeyX'],
   skill: ['KeyC'],
+  ult: ['KeyR'],
   shuffle: ['KeyF'],
   bolt: ['KeyV'],
   labels: {
     slots: ['1', '2', '3', '4', '5'], toggle: 'Q', run: 'E', clear: 'X',
-    skill: 'C', shuffle: 'F', bolt: 'V', move: 'WASD',
+    skill: 'C', ult: 'R', shuffle: 'F', bolt: 'V', move: 'WASD',
   },
 };
 
@@ -32,11 +33,12 @@ export const KEYS_P2 = {
   slots: ['Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0'],
   toggle: ['KeyU'], run: ['KeyO'], clear: ['Comma'],
   skill: ['Period'],
+  ult: ['KeyP'],
   shuffle: ['KeyM'],
   bolt: ['Slash'],
   labels: {
     slots: ['6', '7', '8', '9', '0'], toggle: 'U', run: 'O', clear: ',',
-    skill: '.', shuffle: 'M', bolt: '/', move: 'IJKL',
+    skill: '.', ult: 'P', shuffle: 'M', bolt: '/', move: 'IJKL',
   },
 };
 
@@ -64,6 +66,7 @@ export class Input {
       if (keys.potB) bind(keys.potB, pid, { type: 'selectPot', pot: 1 });
       if (keys.toggle) bind(keys.toggle, pid, { type: 'toggle' });
       if (keys.skill) bind(keys.skill, pid, { type: 'skill' });
+      if (keys.ult) bind(keys.ult, pid, { type: 'ult' });
       if (keys.shuffle) bind(keys.shuffle, pid, { type: 'shuffle' });
       if (keys.bolt) bind(keys.bolt, pid, { type: 'bolt' });
       bind(keys.run, pid, { type: 'run' });

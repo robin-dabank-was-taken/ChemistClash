@@ -4,7 +4,7 @@ import {
   resolveNet, netSetupHint, describeNet,
 } from './config.js';
 import { hydrateGame } from '../sim/serialize.js';
-import { getPlayerId, getPlayerName } from './identity.js';
+import { getAccount, getPlayerId, getPlayerName } from './identity.js';
 
 export {
   makeRoomCode, isValidCode, normalizeCode, resolveNet, netSetupHint, describeNet, queueWsUrl,
@@ -109,6 +109,7 @@ export class NetClient {
       type: 'hello',
       name: getPlayerName(),
       playerId: getPlayerId(),
+      token: getAccount()?.token || null,
       elo: meta.elo ?? null,
       ranked: !!meta.ranked,
       matchId: meta.matchId || null,
