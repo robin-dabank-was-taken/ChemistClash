@@ -627,6 +627,10 @@ function drawBolt(ctx, b) {
   const color = BOLT_COLOR[b.kind] || '#e9f6ff';
   const ix = Math.round(x);
   const iy = Math.round(row);
+  if (b.shape === 'wave') {
+    drawAcidWave(ctx, b, ix);
+    return;
+  }
   const trailDir = viewDir(b.dir);
   // Square trail + diamond tip reads as retro projectile.
   for (let t = 0; t < 7; t++) {
@@ -640,6 +644,22 @@ function drawBolt(ctx, b) {
   ctx.fillRect(ix - 2, iy - 4, 4, 8);
   ctx.fillStyle = color;
   ctx.fillRect(ix - 2, iy - 2, 4, 4);
+}
+
+// Slow crest: a tall leading lip with a short wash behind it.
+function drawAcidWave(ctx, b, ix) {
+  const tile = tileRect(Math.max(0, Math.min(COLS - 1, Math.floor(b.x))), b.row);
+  const dir = viewDir(b.dir);
+  const lip = '#eaffc4';
+  const body = BOLT_COLOR.acid;
+  for (let t = 4; t >= 0; t--) {
+    const px = ix - dir * t * 16;
+    const inset = t * 5;
+    ctx.fillStyle = alpha(t === 0 ? lip : body, t === 0 ? 0.95 : 0.72 - t * 0.12);
+    ctx.fillRect(px - 8, Math.round(tile.y + 6 + inset), 16, Math.round(tile.h - 12 - inset * 2));
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(ix + dir * 6 - 2, Math.round(tile.y + tile.h * 0.38), 4, 12);
 }
 
 // A ring over a chemist's head for each pot that is mid-reaction, so both

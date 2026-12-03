@@ -286,9 +286,12 @@ export function addStrike(game, { owner, kind, tiles, delay, onTile, gas = null 
 
 // A projectile that flies toward the other side. Optional `dy` steps the row
 // once per column crossed (diagonal bolts).
-export function addBolt(game, p, { kind, dmg, speed, ignites = false, onHit = null, dy = 0 }) {
+export function addBolt(game, p, {
+  kind, dmg, speed, ignites = false, onHit = null, onEnd = null, dy = 0, pierce = false, shape = null,
+}) {
   game.bolts.push({
-    owner: p.id, kind, dmg, speed, ignites, onHit, dy,
+    owner: p.id, kind, dmg, speed, ignites, onHit, onEnd, dy, pierce, shape,
+    hit: {},
     originCol: p.col, originRow: p.row,
     row: p.row, x: p.col, dir: p.side === 0 ? 1 : -1, age: 0, dead: false,
   });
@@ -303,7 +306,7 @@ export function stepBolt(game, b, dt) {
   let c = b.dir > 0 ? Math.floor(prev) + 1 : Math.ceil(prev) - 1;
   while (b.dir > 0 ? c <= b.x : c >= b.x) {
     if (c < 0 || c >= COLS) {
-      b.dead = true;
+      endBolt(game, b, c - b.dir);
       return;
     }
     // Diagonal bolts step one row per column; bounce off the top/bottom edges
@@ -321,21 +324,35 @@ export function stepBolt(game, b, dt) {
     if (b.ignites && isFlammable(game.tiles[i], game)) explode(game, i);
     if (game.tiles[i].wall) {
       emit(game, 'bolt-hit', { i, kind: b.kind });
-      breakWall(game, i);
-      if (b.onHit) b.onHit(i, null);
+      if (b.onEnd) b.onEnd(i);
+      else {
+        breakWall(game, i);
+        if (b.onHit) b.onHit(i, null);
+      }
       b.dead = true;
       return;
     }
     const victim = occupant(game, i);
-    if (victim && victim.id !== b.owner) {
+    const already = victim && b.hit && b.hit[victim.id];
+    if (victim && victim.id !== b.owner && !already) {
       emit(game, 'bolt-hit', { i, kind: b.kind });
       damage(game, victim, b.dmg, b.kind, { from: b.owner, skipLifeSteal: !!b.skipLifeSteal });
+      if (b.hit) b.hit[victim.id] = true;
       if (b.onHit) b.onHit(i, victim);
-      b.dead = true;
-      return;
+      if (!b.pierce) {
+        b.dead = true;
+        return;
+      }
     }
     c += b.dir;
   }
+}
+
+function endBolt(game, b, tileC) {
+  const col = Math.max(0, Math.min(COLS - 1, tileC));
+  const row = Math.max(0, Math.min(ROWS - 1, b.row));
+  if (b.onEnd) b.onEnd(idx(col, row));
+  b.dead = true;
 }
 
 // Leap onto the foe half, run onLand, then snap back via game.dashes.

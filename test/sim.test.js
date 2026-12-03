@@ -495,6 +495,25 @@ test('diagonal bolts bounce off the top and bottom edges', () => {
   assert.ok(game.events.some((e) => e.type === 'bolt-bounce'), 'emits bolt-bounce');
 });
 
+test('akari skill is a slow wave that leaves acid where it stops', () => {
+  const game = createGame({ characters: ['akari', 'baseline'], seed: 5 });
+  step(game, TUNE.countdown + DT);
+  Object.assign(game.players[0], { col: 1, row: 1 });
+  Object.assign(game.players[1], { col: 5, row: 1 });
+  assert.ok(act(game, 0, { type: 'skill' }));
+  const bolt = game.bolts[0];
+  assert.equal(bolt.shape, 'wave');
+  assert.equal(bolt.pierce, true);
+  assert.ok(bolt.speed < 6, 'wave creeps instead of snapping across');
+  for (let n = 0; n < 300 && game.bolts.length; n++) step(game, DT);
+  assert.equal(game.bolts.length, 0);
+  assert.equal(game.players[1].hp, TUNE.maxHp - 2);
+  assert.equal(game.tiles[idx(COLS - 1, 1)].surf, 'acid');
+  for (let c = 0; c < COLS - 1; c++) {
+    assert.notEqual(game.tiles[idx(c, 1)].surf, 'acid', `no pool at col ${c}`);
+  }
+});
+
 test('yui skill raises a polymer wall on the front line', () => {
   const game = createGame({ characters: ['yui', 'baseline'], seed: 3 });
   step(game, TUNE.countdown + DT);

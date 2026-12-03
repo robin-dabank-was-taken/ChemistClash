@@ -28,9 +28,9 @@ export function preloadPortraits(chars) {
   for (const entry of chars) {
     const id = typeof entry === 'string' ? entry : entry.id;
     const pack = typeof entry === 'string' ? 'chemistry' : (entry.pack || 'chemistry');
-    load(portraits, id, characterAsset(id, pack, 'portrait.png', 'pack69'));
-    load(walks, id, characterAsset(id, pack, 'walk.png', 'pack69'));
-    load(poses, id, characterAsset(id, pack, 'poses.png', 'pack69'));
+    load(portraits, id, characterAsset(id, pack, 'portrait.png', 'pack76'));
+    load(walks, id, characterAsset(id, pack, 'walk.png', 'pack76'));
+    load(poses, id, characterAsset(id, pack, 'poses.png', 'pack76'));
   }
 }
 

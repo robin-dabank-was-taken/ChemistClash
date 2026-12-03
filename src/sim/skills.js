@@ -13,9 +13,11 @@ const foeSide = (p) => 1 - p.side;
 const mirrorCol = (p) => p.col + (p.side === 0 ? HALF : -HALF);
 
 function akari(game, p) {
+  // Slow crest down the row. It washes through anyone standing there, then
+  // pools as acid on the tile where it stops.
   addBolt(game, p, {
-    kind: 'acid', dmg: 2, speed: 18,
-    onHit: (i) => acidify(game, i, 2),
+    kind: 'acid', dmg: 2, speed: 3.2, pierce: true, shape: 'wave',
+    onEnd: (i) => acidify(game, i, modDuration(p, 'acid', 4)),
   });
 }
 
