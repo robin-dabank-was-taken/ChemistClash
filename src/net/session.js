@@ -1,5 +1,6 @@
-// Browser calls for the account API on the game server.
+// Browser calls for the account API (local server, or the Cloudflare Worker when public).
 import { applyAccount, getAccount } from './identity.js';
+import { apiBase } from './config.js';
 
 async function request(path, { method = 'GET', body, token } = {}) {
   const headers = {};
@@ -7,13 +8,17 @@ async function request(path, { method = 'GET', body, token } = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
-    res = await fetch(path, {
+    res = await fetch(apiBase() + path, {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
-    const err = new Error('Cannot reach the account server. Start it with npm start.');
+    const err = new Error(
+      apiBase() === '' || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(apiBase())
+        ? 'Cannot reach the account server. Start it with npm start.'
+        : 'Cannot reach the account server. Try again in a moment.',
+    );
     err.status = 0;
     throw err;
   }
@@ -70,7 +75,7 @@ export async function refreshAccount() {
   if (!saved?.token) return null;
   let res;
   try {
-    res = await fetch('/api/me', { headers: { Authorization: `Bearer ${saved.token}` } });
+    res = await fetch(`${apiBase()}/api/me`, { headers: { Authorization: `Bearer ${saved.token}` } });
   } catch {
     return saved;
   }

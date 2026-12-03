@@ -9,6 +9,8 @@ import { Room } from './src/net/room.js';
 import { Matchmaker } from './src/net/matchmaker.js';
 import { makeRoomCode, normalizeCode, isValidCode } from './src/net/config.js';
 import { bearer, createAccounts } from './src/net/accounts.js';
+import { fileStorage } from './src/net/accountsFile.js';
+import { accountRoute } from './src/net/accountApi.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 5173;
@@ -25,7 +27,7 @@ const TYPES = {
 
 const rooms = new Map();
 let eloStore = {};
-const accounts = createAccounts(join(ROOT, '.data', 'accounts.json'));
+const accounts = createAccounts(fileStorage(join(ROOT, '.data', 'accounts.json')));
 
 function loadEloFile() {
   try {
@@ -109,44 +111,20 @@ function readBody(req) {
 }
 
 async function handleAccount(req, res, url) {
-  const token = bearer(req);
-  if (url.pathname === '/api/me' && req.method === 'GET') {
-    const user = accounts.me(token);
-    if (!user) return sendJson(res, 401, { error: 'Sign in again.' });
-    return sendJson(res, 200, { user });
-  }
-  if (url.pathname === '/api/me' && req.method === 'POST') {
-    const body = await readBody(req);
-    const user = await accounts.rename(token, body.name);
-    return sendJson(res, 200, { user });
-  }
-  if (url.pathname === '/api/logout' && req.method === 'POST') {
-    await accounts.logout(token);
-    return sendJson(res, 200, { ok: true });
-  }
-  if (url.pathname === '/api/register' && req.method === 'POST') {
-    const body = await readBody(req);
-    return sendJson(res, 200, await accounts.register(body));
-  }
-  if (url.pathname === '/api/login' && req.method === 'POST') {
-    const body = await readBody(req);
-    return sendJson(res, 200, await accounts.login(body));
-  }
-  return sendJson(res, 404, { error: 'Not found.' });
+  const reply = await accountRoute(accounts, {
+    method: req.method,
+    path: url.pathname,
+    token: bearer(req),
+    readBody: () => readBody(req),
+  });
+  sendJson(res, reply.status, reply.body);
 }
 
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
-      try {
-        await handleAccount(req, res, url);
-      } catch (err) {
-        const status = err.status || 500;
-        if (!res.headersSent) {
-          sendJson(res, status, { error: status === 500 ? 'Account server error.' : err.message });
-        }
-      }
+      await handleAccount(req, res, url);
       return;
     }
     if (url.pathname === '/net/create' && req.method === 'POST') {

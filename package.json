@@ -15,6 +15,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "unenv": "^2.0.0-rc.24",
     "wrangler": "^4.45.0"
   }
 }

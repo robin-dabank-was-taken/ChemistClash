@@ -1,8 +1,10 @@
-// Local account store. Passwords are scrypt hashes; sessions are random tokens
-// stored only as a hash. The browser keeps the raw token.
+// Account store. Passwords are scrypt hashes; sessions are random tokens stored only
+// as a hash. The browser keeps the raw token.
+//
+// Storage is injected: `{ read(): Promise<object|null>, write(data): Promise<void> }`.
+// Node uses a file (accountsFile.js) and the Cloudflare Worker uses Durable Object storage,
+// so this module only needs `node:crypto`.
 import { randomBytes, scryptSync, timingSafeEqual, createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
-import { dirname } from 'node:path';
 
 const USER_RE = /^[a-z0-9_]{3,16}$/;
 const NAME_RE = /^[A-Za-z0-9 _.-]{1,18}$/;
@@ -13,8 +15,6 @@ const FAIL_LIMIT = 8;
 function sha256(s) {
   return createHash('sha256').update(s).digest('hex');
 }
-
-const RESERVED_ADMIN = 'admin';
 
 function hashPassword(password, salt, N) {
   return scryptSync(password, salt, 32, { N, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
@@ -30,7 +30,17 @@ function publicUser(user) {
   };
 }
 
-export function createAccounts(file, { scryptN = 16384, now = () => Date.now() } = {}) {
+function needPassword(password) {
+  const pass = String(password || '');
+  if (pass.length < 8 || pass.length > 64) {
+    const err = new Error('Password must be 8–64 characters.');
+    err.status = 400;
+    throw err;
+  }
+  return pass;
+}
+
+export function createAccounts(storage, { scryptN = 16384, now = () => Date.now() } = {}) {
   const users = new Map();
   const sessions = new Map(); // tokenHash -> { username, expires }
   const fails = new Map(); // username -> { n, at }
@@ -46,27 +56,20 @@ export function createAccounts(file, { scryptN = 16384, now = () => Date.now() }
   }
 
   async function load() {
-    try {
-      const raw = await readFile(file, 'utf8');
-      const data = JSON.parse(raw);
-      users.clear();
-      sessions.clear();
-      for (const user of data.users || []) users.set(keyOf(user.username), user);
-      for (const s of data.sessions || []) sessions.set(s.hash, { username: s.username, expires: s.expires });
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') throw err;
-    }
+    const data = (await storage.read()) || {};
+    users.clear();
+    sessions.clear();
+    for (const user of data.users || []) users.set(keyOf(user.username), user);
+    for (const s of data.sessions || []) sessions.set(s.hash, { username: s.username, expires: s.expires });
   }
 
   async function save() {
-    const data = {
+    const t = now();
+    for (const [hash, s] of sessions) if (s.expires <= t) sessions.delete(hash);
+    await storage.write({
       users: [...users.values()],
       sessions: [...sessions.entries()].map(([hash, s]) => ({ hash, username: s.username, expires: s.expires })),
-    };
-    await mkdir(dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(data), 'utf8');
-    await rename(tmp, file);
+    });
   }
 
   function checkPassword(user, password) {
@@ -121,12 +124,7 @@ export function createAccounts(file, { scryptN = 16384, now = () => Date.now() }
         err.status = 400;
         throw err;
       }
-      const pass = String(password || '');
-      if (pass.length < 8 || pass.length > 64) {
-        const err = new Error('Password must be 8–64 characters.');
-        err.status = 400;
-        throw err;
-      }
+      const pass = needPassword(password);
       if (users.has(key)) {
         const err = new Error('That username is taken.');
         err.status = 409;
@@ -142,8 +140,6 @@ export function createAccounts(file, { scryptN = 16384, now = () => Date.now() }
         hash: hashPassword(pass, salt, scryptN).toString('base64'),
         created: now(),
       };
-      // The reserved username `admin` always gets admin rights, whoever registers it.
-      if (key === RESERVED_ADMIN) user.admin = true;
       users.set(key, user);
       const token = this.issue(user);
       await save();
@@ -183,11 +179,20 @@ export function createAccounts(file, { scryptN = 16384, now = () => Date.now() }
       const user = userFromToken(token);
       return user ? publicUser(user) : null;
     },
+    // The configured password is the source of truth for this account: if the stored
+    // password differs, it is replaced and the account is signed out everywhere.
     async ensureAdmin({ username = 'admin', password, name = 'Admin' }) {
       const key = keyOf(username);
       const existing = users.get(key);
       if (existing) {
         existing.admin = true;
+        if (password && !checkPassword(existing, String(password))) {
+          const pass = needPassword(password);
+          const salt = randomBytes(16);
+          existing.salt = salt.toString('base64');
+          existing.hash = hashPassword(pass, salt, scryptN).toString('base64');
+          for (const [hash, s] of sessions) if (keyOf(s.username) === key) sessions.delete(hash);
+        }
         await save();
         return publicUser(existing);
       }
@@ -211,8 +216,13 @@ export function createAccounts(file, { scryptN = 16384, now = () => Date.now() }
   };
 }
 
-export function bearer(req) {
-  const h = req.headers.authorization || req.headers.Authorization || '';
-  const m = /^Bearer\s+([A-Za-z0-9]+)$/.exec(String(h));
+/** Token from an `Authorization: Bearer ...` header value. */
+export function bearerValue(header) {
+  const m = /^Bearer\s+([A-Za-z0-9]+)$/.exec(String(header || ''));
   return m ? m[1] : '';
+}
+
+/** Token from a Node request. */
+export function bearer(req) {
+  return bearerValue(req.headers.authorization || req.headers.Authorization);
 }

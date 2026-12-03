@@ -37,6 +37,21 @@ Quick test without editing the file:
 
 `?net=chemist-clash.YOURACCOUNT.workers.dev`
 
+### Accounts on the public site
+
+Accounts live in the same Worker (a `ChemistAccounts` Durable Object), so one login works on every device. Passwords are scrypt hashes; the browser only keeps a session token.
+
+The admin account (which unlocks Sidor) is created from a Cloudflare secret, never from the repo:
+
+```bash
+npx wrangler secret put ADMIN_PASSWORD   # prompts for the password, 8–64 characters
+npm run party:deploy
+```
+
+Sign in as `admin` with that password. Changing the secret and redeploying resets the admin password and signs the admin out everywhere. Locally, `ADMIN_PASSWORD=... npm start` does the same against `.data/accounts.json`.
+
+The Worker only accepts account calls from the GitHub Pages origin and `localhost`; edit `ALLOWED_ORIGINS` in [`party/server.js`](party/server.js) if the site moves.
+
 ## Modes
 
 | Mode | Notes |

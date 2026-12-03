@@ -2,14 +2,17 @@
   "name": "chemist-clash",
   "main": "party/server.js",
   "compatibility_date": "2025-06-01",
+  "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
     "bindings": [
       { "name": "Main", "class_name": "ChemistRoom" },
-      { "name": "Matchmaker", "class_name": "ChemistMatchmaker" }
+      { "name": "Matchmaker", "class_name": "ChemistMatchmaker" },
+      { "name": "Accounts", "class_name": "ChemistAccounts" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["ChemistRoom"] },
-    { "tag": "v2", "new_sqlite_classes": ["ChemistMatchmaker"] }
+    { "tag": "v2", "new_sqlite_classes": ["ChemistMatchmaker"] },
+    { "tag": "v3", "new_sqlite_classes": ["ChemistAccounts"] }
   ]
 }

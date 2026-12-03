@@ -48,6 +48,21 @@ export function resolveNet() {
   return { kind: 'none', reason: 'no-server' };
 }
 
+/**
+ * Where the account API lives. Same origin when the page is served by `npm start`;
+ * otherwise the Worker that hosts multiplayer (it serves /api/* too).
+ */
+export function apiBase() {
+  const net = resolveNet();
+  if (net.kind === 'partykit') return `https://${net.host}`;
+  if (net.kind === 'ws') {
+    const u = new URL(net.url);
+    u.protocol = u.protocol === 'wss:' ? 'https:' : 'http:';
+    return u.origin;
+  }
+  return '';
+}
+
 export function describeNet() {
   const net = resolveNet();
   if (net.kind === 'ws') return `Local server · ${net.url}`;
